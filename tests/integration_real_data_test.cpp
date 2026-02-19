@@ -36,6 +36,21 @@ std::string GetEnv(const char* key) {
   return (v == nullptr) ? std::string{} : std::string(v);
 }
 
+/** Computes legacy testeph roundoff_error from a parsed testpo line. */
+double ComputeRoundoffError(const char* line) {
+  const char* tptr = std::strchr(line + 30, '.');
+  if (tptr == nullptr) {
+    return 0.0;
+  }
+  ++tptr;
+  double roundoff_error = 0.5;
+  while (*tptr >= '0' && *tptr <= '9') {
+    ++tptr;
+    roundoff_error /= 10.0;
+  }
+  return roundoff_error;
+}
+
 }  // namespace
 
 /** Verifies we can open real ephemeris and evaluate a representative state. */
@@ -95,6 +110,7 @@ TEST(IntegrationRealData, TestpoParitySample) {
   }
   ASSERT_TRUE(saw_eot);
 
+  double roundoff_error = 0.0;
   int used = 0;
   int compared = 0;
   while (std::fgets(line, sizeof(line), f) != nullptr && used < max_cases) {
@@ -115,12 +131,17 @@ TEST(IntegrationRealData, TestpoParitySample) {
       continue;
     }
 
+    if (roundoff_error == 0.0) {
+      roundoff_error = ComputeRoundoffError(line);
+    }
+
     std::array<double, 6> r{};
     const int rc = jpl_pleph(eph, et, ntarg, nctr, r.data(), 1);
     ASSERT_EQ(rc, 0) << "jpl_pleph failed at line: " << line;
 
-    const double del = std::fabs(r[static_cast<std::size_t>(ncoord - 1)] - answer);
-    const double tol = MaxAcceptedError(ntarg, ncoord) + 1e-14 * std::fabs(r[static_cast<std::size_t>(ncoord - 1)]);
+    const double computed = r[static_cast<std::size_t>(ncoord - 1)];
+    const double del = std::fabs(computed - answer);
+    const double tol = MaxAcceptedError(ntarg, ncoord) + std::fabs(answer) * 1e-14 + roundoff_error;
     EXPECT_LE(del, tol) << "line: " << line;
 
     ++used;
