@@ -59,6 +59,19 @@ bool BinaryReader::ReadBlock(const std::uint64_t offset, std::vector<std::byte>&
   return ReadExact(offset, dst.data(), dst.size());
 }
 
+bool BinaryReader::ReadDoubles(const std::uint64_t offset, double* dst, const std::size_t count, const bool swap) {
+  if (count == 0) {
+    return true;
+  }
+  if (!ReadExact(offset, reinterpret_cast<std::byte*>(dst), count * sizeof(double))) {
+    return false;
+  }
+  if (swap) {
+    Swap64(dst, count);
+  }
+  return true;
+}
+
 std::uint32_t BinaryReader::ReadU32(const std::byte* p, const bool swap) {
   std::uint32_t value{};
   std::memcpy(&value, p, sizeof(value));

@@ -86,13 +86,10 @@ Result<int> Ephemeris::State(double jed_tdb, const std::array<int, 14>& list,
 
   if (nr != workspace.curr_cache_loc) {
     workspace.curr_cache_loc = nr;
-    std::vector<std::byte> raw(metadata_.ncoeff * sizeof(double));
     const std::uint64_t read_off = static_cast<std::uint64_t>(nr + 2u) * metadata_.recsize;
-    if (!workspace.interp_cache->reader.ReadBlock(read_off, raw)) {
+    if (!workspace.interp_cache->reader.ReadDoubles(read_off, workspace.cache.data(), workspace.cache.size(),
+                                                    metadata_.swap_bytes)) {
       return Status{ErrorCode::kIo, "Failed to read ephemeris record"};
-    }
-    for (std::size_t i = 0; i < workspace.cache.size(); ++i) {
-      workspace.cache[i] = BinaryReader::ReadF64(raw.data() + i * sizeof(double), metadata_.swap_bytes);
     }
   }
 

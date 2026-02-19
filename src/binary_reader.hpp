@@ -28,6 +28,7 @@ class BinaryReader {
   [[nodiscard]] bool ReadExact(std::uint64_t offset, std::byte* dst, std::size_t nbytes);
   /** Reads exact byte range from file into dynamic byte vector. */
   [[nodiscard]] bool ReadBlock(std::uint64_t offset, std::vector<std::byte>& dst);
+  [[nodiscard]] bool ReadDoubles(std::uint64_t offset, double* dst, std::size_t count, bool swap);
 
   /** Decodes 32-bit unsigned integer from raw bytes with optional swap. */
   [[nodiscard]] static std::uint32_t ReadU32(const std::byte* p, bool swap);
