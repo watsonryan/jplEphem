@@ -12,10 +12,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(JPL_EPH_BUILD_TESTS "Build tests" ON)
 option(JPL_EPH_BUILD_TOOLS "Build CLI tools" ON)
 option(JPL_EPH_WERROR "Treat warnings as errors" OFF)
+option(JPL_EPH_FETCH_DEPS "Allow CMake to fetch dependencies from network" OFF)
 
 include(cmake/CompilerWarnings.cmake)
 
 add_library(jpl_eph STATIC
+  src/binary_reader.cpp
+  src/chebyshev.cpp
+  src/file_format.cpp
   src/jpl_eph.cpp
   src/jpl_eph_c.cpp
 )
@@ -25,6 +29,8 @@ target_include_directories(jpl_eph
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
 jpl_eph_set_warnings(jpl_eph ${JPL_EPH_WERROR})
@@ -36,17 +42,26 @@ if(JPL_EPH_BUILD_TOOLS)
 endif()
 
 if(JPL_EPH_BUILD_TESTS)
-  include(cmake/CPM.cmake)
-  CPMAddPackage(
-    NAME GTest
-    GITHUB_REPOSITORY google/googletest
-    VERSION 1.14.0
-    OPTIONS "INSTALL_GTEST OFF"
-  )
-  enable_testing()
-  add_executable(jpl_eph_smoke_test tests/smoke_test.cpp)
-  target_link_libraries(jpl_eph_smoke_test PRIVATE jpl_eph GTest::gtest_main)
-  jpl_eph_set_warnings(jpl_eph_smoke_test ${JPL_EPH_WERROR})
-  include(GoogleTest)
-  gtest_discover_tests(jpl_eph_smoke_test)
+  if(JPL_EPH_FETCH_DEPS)
+    include(cmake/CPM.cmake)
+    CPMAddPackage(
+      NAME GTest
+      GITHUB_REPOSITORY google/googletest
+      VERSION 1.14.0
+      OPTIONS "INSTALL_GTEST OFF"
+    )
+  else()
+    find_package(GTest CONFIG QUIET)
+  endif()
+
+  if(TARGET GTest::gtest_main)
+    enable_testing()
+    add_executable(jpl_eph_smoke_test tests/smoke_test.cpp)
+    target_link_libraries(jpl_eph_smoke_test PRIVATE jpl_eph GTest::gtest_main)
+    jpl_eph_set_warnings(jpl_eph_smoke_test ${JPL_EPH_WERROR})
+    include(GoogleTest)
+    gtest_discover_tests(jpl_eph_smoke_test)
+  else()
+    message(WARNING "GTest not available. Set JPL_EPH_FETCH_DEPS=ON or install GTest to build tests.")
+  endif()
 endif()

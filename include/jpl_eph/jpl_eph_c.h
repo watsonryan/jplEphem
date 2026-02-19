@@ -4,13 +4,64 @@
 
 #pragma once
 
+#include <stddef.h>
+
+#ifdef _WIN32
+#define DLL_FUNC __stdcall
+#else
+#define DLL_FUNC
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-void* jpl_init_ephemeris(const char* ephemeris_filename, char nam[6], double* val);
-void jpl_close_ephemeris(void* ephem);
-int jpl_pleph(void* ephem, const double et[2], int ntarg, int ncent, double rrd[6], int calc_velocity);
+void* DLL_FUNC jpl_init_ephemeris(const char* ephemeris_filename,
+                                  char nam[][6], double* val);
+void DLL_FUNC jpl_close_ephemeris(void* ephem);
+int DLL_FUNC jpl_state(void* ephem, double et, const int list[14],
+                       double pv[][6], double nut[4], int bary);
+int DLL_FUNC jpl_pleph(void* ephem, double et, int ntarg,
+                       int ncent, double rrd[6], int calc_velocity);
+double DLL_FUNC jpl_get_double(const void* ephem, int value);
+long DLL_FUNC jpl_get_long(const void* ephem, int value);
+double DLL_FUNC jpl_get_constant(int idx, void* ephem, char* constant_name);
+const char* DLL_FUNC jpl_get_ephem_name(const void* ephem);
+int DLL_FUNC jpl_init_error_code(void);
+double* DLL_FUNC jpl_get_pvsun_ptr(void* ephem);
+
+#define jpl_get_pvsun(ephem) jpl_get_pvsun_ptr(ephem)
+
+#define JPL_EPHEM_START_JD               0
+#define JPL_EPHEM_END_JD                 8
+#define JPL_EPHEM_STEP                  16
+#define JPL_EPHEM_N_CONSTANTS           24
+#define JPL_EPHEM_AU_IN_KM              28
+#define JPL_EPHEM_EARTH_MOON_RATIO      36
+#define JPL_EPHEM_IPT_ARRAY             44
+#define JPL_EPHEM_EPHEMERIS_VERSION    224
+#define JPL_EPHEM_KERNEL_SIZE          228
+#define JPL_EPHEM_KERNEL_RECORD_SIZE   232
+#define JPL_EPHEM_KERNEL_NCOEFF        236
+#define JPL_EPHEM_KERNEL_SWAP_BYTES    240
+
+#define JPL_EPH_OUTSIDE_RANGE                (-1)
+#define JPL_EPH_READ_ERROR                   (-2)
+#define JPL_EPH_QUANTITY_NOT_IN_EPHEMERIS    (-3)
+#define JPL_EPH_INVALID_INDEX                (-5)
+#define JPL_EPH_FSEEK_ERROR                  (-6)
+
+#define JPL_INIT_NO_ERROR                 0
+#define JPL_INIT_FILE_NOT_FOUND          -1
+#define JPL_INIT_FSEEK_FAILED            -2
+#define JPL_INIT_FREAD_FAILED            -3
+#define JPL_INIT_FREAD2_FAILED           -4
+#define JPL_INIT_FILE_CORRUPT            -5
+#define JPL_INIT_MEMORY_FAILURE          -6
+#define JPL_INIT_FREAD3_FAILED           -7
+#define JPL_INIT_FREAD4_FAILED           -8
+#define JPL_INIT_NOT_CALLED              -9
+#define JPL_INIT_FREAD5_FAILED          -10
 
 #ifdef __cplusplus
 }

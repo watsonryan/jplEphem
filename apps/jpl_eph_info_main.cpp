@@ -1,6 +1,6 @@
 // Author: waston
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Minimal CLI smoke utility.
+// Minimal CLI utility for metadata inspection.
 
 #include "jpl_eph/jpl_eph.hpp"
 
@@ -16,6 +16,11 @@ int main(int argc, char** argv) {
     std::cerr << "open failed: " << model.error().message << "\n";
     return 1;
   }
+  const auto& meta = model.value()->GetMetadata();
   std::cout << "opened: " << model.value()->Path() << "\n";
+  std::cout << "name: " << meta.name << "\n";
+  std::cout << "range: " << meta.ephem_start << " .. " << meta.ephem_end << "\n";
+  std::cout << "step: " << meta.ephem_step << " days\n";
+  std::cout << "constants: " << meta.ncon << "\n";
   return 0;
 }
