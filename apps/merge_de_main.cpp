@@ -21,6 +21,7 @@ struct InputFile {
   std::string path;
   double start_jd{0.0};
   double end_jd{0.0};
+  std::array<char, 84 * 3> header{};
 };
 
 /** Prints utility usage. */
@@ -65,7 +66,7 @@ int main(int argc, char** argv) {
   }
 
   const int de_number = static_cast<int>(jpl_get_long(first, JPL_EPHEM_EPHEMERIS_VERSION));
-  const double kernel_days = jpl_get_double(first, JPL_EPHEM_STEP);
+  const int kernel_days = static_cast<int>(jpl_get_double(first, JPL_EPHEM_STEP) + 0.5);
   const std::uint32_t recsize = static_cast<std::uint32_t>(jpl_get_long(first, JPL_EPHEM_KERNEL_RECORD_SIZE));
   const bool swap_bytes = (jpl_get_long(first, JPL_EPHEM_KERNEL_SWAP_BYTES) != 0);
   jpl_close_ephemeris(first);
@@ -86,10 +87,24 @@ int main(int argc, char** argv) {
       return 1;
     }
 
-    files.push_back(InputFile{argv[i],
-                              jpl_get_double(eph, JPL_EPHEM_START_JD),
-                              jpl_get_double(eph, JPL_EPHEM_END_JD)});
+    InputFile f{};
+    f.path = argv[i];
+    f.start_jd = jpl_get_double(eph, JPL_EPHEM_START_JD);
+    f.end_jd = jpl_get_double(eph, JPL_EPHEM_END_JD);
     jpl_close_ephemeris(eph);
+
+    std::ifstream header_in(f.path, std::ios::binary);
+    if (!header_in.is_open()) {
+      std::cerr << "failed to open input header: " << f.path << "\n";
+      return 1;
+    }
+    header_in.read(f.header.data(), static_cast<std::streamsize>(f.header.size()));
+    if (!header_in) {
+      std::cerr << "failed to read header: " << f.path << "\n";
+      return 1;
+    }
+
+    files.push_back(std::move(f));
   }
 
   std::sort(files.begin(), files.end(), [](const InputFile& a, const InputFile& b) {
@@ -97,7 +112,7 @@ int main(int argc, char** argv) {
   });
 
   for (std::size_t i = 0; i + 1 < files.size(); ++i) {
-    if (files[i + 1].start_jd > files[i].end_jd + 1e-9) {
+    if (files[i + 1].start_jd > files[i].end_jd) {
       std::cerr << "gap detected between " << files[i].path << " and " << files[i + 1].path << "\n";
       return 1;
     }
@@ -133,9 +148,14 @@ int main(int argc, char** argv) {
       in.seekg(static_cast<std::streamoff>(2ull * recsize), std::ios::beg);
     }
 
-    const double span = ((i + 1 == files.size()) ? files[i].end_jd : files[i + 1].start_jd) - files[i].start_jd;
-    const long blocks = static_cast<long>(std::llround(span / kernel_days));
-    for (long b = 0; b < blocks; ++b) {
+    int n_blocks = 0;
+    if (i + 1 == files.size()) {
+      n_blocks = static_cast<int>((files[i].end_jd - files[i].start_jd) / kernel_days);
+    } else {
+      n_blocks = static_cast<int>((files[i + 1].start_jd - files[i].start_jd) / kernel_days);
+    }
+
+    while (n_blocks-- > 0) {
       in.read(block.data(), static_cast<std::streamsize>(block.size()));
       if (!in) {
         return 1;
@@ -146,6 +166,17 @@ int main(int argc, char** argv) {
       }
     }
   }
+
+  out.flush();
+  out.close();
+
+  // Match legacy merge_de behavior: patch line 3 of text header from last input header.
+  std::fstream patch(argv[1], std::ios::in | std::ios::out | std::ios::binary);
+  if (!patch.is_open()) {
+    return 1;
+  }
+  patch.seekp(2L * 84L, std::ios::beg);
+  patch.write(files.back().header.data() + 2 * 84, 84);
 
   return 0;
 }
