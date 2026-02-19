@@ -25,6 +25,8 @@ int DLL_FUNC jpl_pleph(void* ephem, double et, int ntarg,
                        int ncent, double rrd[6], int calc_velocity);
 double DLL_FUNC jpl_get_double(const void* ephem, int value);
 long DLL_FUNC jpl_get_long(const void* ephem, int value);
+int DLL_FUNC make_sub_ephem(void* ephem, const char* sub_filename,
+                           double start_jd, double end_jd);
 double DLL_FUNC jpl_get_constant(int idx, void* ephem, char* constant_name);
 const char* DLL_FUNC jpl_get_ephem_name(const void* ephem);
 int DLL_FUNC jpl_init_error_code(void);

@@ -11,6 +11,7 @@
 #include <array>
 #include <cctype>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 
@@ -150,6 +151,38 @@ Result<Metadata> LoadMetadata(BinaryReader& reader,
   return Status{ErrorCode::kCorruptFile, "Header sanity checks failed"};
 }
 
+void TryLoadExtendedIpt(BinaryReader& reader, Metadata& metadata) {
+  if (metadata.ephemeris_version < 430u || metadata.ncon == 400u) {
+    return;
+  }
+  std::uint64_t off = kStart400thConstantName;
+  if (metadata.ncon > 400u) {
+    off += static_cast<std::uint64_t>(metadata.ncon - 400u) * 6u;
+  }
+
+  std::array<std::byte, 24> extra{};
+  if (!reader.ReadExact(off, extra.data(), extra.size())) {
+    return;
+  }
+
+  for (int i = 0; i < 3; ++i) {
+    metadata.ipt[13][i] = BinaryReader::ReadU32(extra.data() + static_cast<std::size_t>(i) * 4u,
+                                                metadata.swap_bytes);
+    metadata.ipt[14][i] = BinaryReader::ReadU32(extra.data() + 12u + static_cast<std::size_t>(i) * 4u,
+                                                metadata.swap_bytes);
+  }
+
+  const std::uint32_t expected13 = metadata.ipt[12][0] + metadata.ipt[12][1] * metadata.ipt[12][2] * 3u;
+  const std::uint32_t expected14 = metadata.ipt[13][0] + metadata.ipt[13][1] * metadata.ipt[13][2] * 3u;
+  if (metadata.ipt[13][0] != expected13 || metadata.ipt[14][0] != expected14) {
+    for (int i = 13; i < 15; ++i) {
+      for (int j = 0; j < 3; ++j) {
+        metadata.ipt[i][j] = 0u;
+      }
+    }
+  }
+}
+
 }  // namespace
 
 Result<ParsedFile> ParseEphemerisFile(const std::string& path) {
@@ -190,9 +223,11 @@ Result<ParsedFile> ParseEphemerisFile(const std::string& path) {
     parsed.metadata.ncon = ncon;
   }
 
+  TryLoadExtendedIpt(reader, parsed.metadata);
+
   parsed.names.resize(parsed.metadata.ncon);
   for (std::uint32_t i = 0; i < parsed.metadata.ncon; ++i) {
-    const std::uint64_t off = (i < 400)
+    const std::uint64_t off = (i < 400u)
                                   ? (kConstantNamesOffset + static_cast<std::uint64_t>(i) * 6u)
                                   : (kStart400thConstantName + static_cast<std::uint64_t>(i - 400u) * 6u);
     std::array<std::byte, 6> name_bytes{};

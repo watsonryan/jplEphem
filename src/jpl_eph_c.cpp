@@ -200,6 +200,10 @@ const char* DLL_FUNC jpl_get_ephem_name(const void* ephem) {
   return handle->ephemeris->GetMetadata().name.c_str();
 }
 
+int DLL_FUNC make_sub_ephem(void*, const char*, double, double) {
+  return JPL_EPH_READ_ERROR;
+}
+
 int DLL_FUNC jpl_init_error_code(void) {
   return g_init_error_code;
 }
