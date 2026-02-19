@@ -148,6 +148,7 @@ class Workspace {
   ~Workspace();
   /** Returns cached solar-system-barycentric sun state. */
   [[nodiscard]] const std::array<double, 9>& PvSun() const noexcept { return pvsun; }
+  [[nodiscard]] const std::vector<double>& Cache() const noexcept { return cache; }
 
  private:
   friend class Ephemeris;

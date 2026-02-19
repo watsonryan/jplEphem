@@ -303,3 +303,12 @@ double* DLL_FUNC jpl_get_pvsun_ptr(void* ephem) {
   auto* handle = static_cast<LegacyHandle*>(ephem);
   return handle->pvsun.data();
 }
+
+const double* DLL_FUNC jpl_get_cache_ptr(void* ephem) {
+  if (ephem == nullptr) {
+    return nullptr;
+  }
+  auto* handle = static_cast<LegacyHandle*>(ephem);
+  const auto& cache = handle->workspace.Cache();
+  return cache.empty() ? nullptr : cache.data();
+}

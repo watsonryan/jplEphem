@@ -42,6 +42,8 @@ const char* DLL_FUNC jpl_get_ephem_name(const void* ephem);
 int DLL_FUNC jpl_init_error_code(void);
 /** Returns pointer to cached pvsun array. */
 double* DLL_FUNC jpl_get_pvsun_ptr(void* ephem);
+/** Returns pointer to last-loaded raw coefficient cache record. */
+const double* DLL_FUNC jpl_get_cache_ptr(void* ephem);
 
 #define jpl_get_pvsun(ephem) jpl_get_pvsun_ptr(ephem)
 
