@@ -125,6 +125,26 @@ int DLL_FUNC jpl_pleph(void* ephem, const double et, const int ntarg,
   return 0;
 }
 
+int DLL_FUNC jpl_pleph_si(void* ephem, const double et, const int ntarg,
+                          const int ncent, double rrd_si[6], const int calc_velocity) {
+  if (ephem == nullptr || rrd_si == nullptr) {
+    return JPL_EPH_INVALID_INDEX;
+  }
+  auto* handle = static_cast<LegacyHandle*>(ephem);
+  const auto result = handle->ephemeris->PlephSi(et,
+                                                 static_cast<jpl::eph::Body>(ntarg),
+                                                 static_cast<jpl::eph::Body>(ncent),
+                                                 calc_velocity != 0,
+                                                 handle->workspace);
+  handle->pvsun = handle->workspace.PvSun();
+  if (!result.has_value()) {
+    std::memset(rrd_si, 0, sizeof(double) * 6);
+    return MapStatusCode(result.error());
+  }
+  std::memcpy(rrd_si, result.value().pv.data(), sizeof(double) * 6);
+  return 0;
+}
+
 double DLL_FUNC jpl_get_double(const void* ephem, const int value) {
   if (ephem == nullptr) {
     return -1.0;

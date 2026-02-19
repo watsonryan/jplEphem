@@ -27,6 +27,9 @@ int DLL_FUNC jpl_state(void* ephem, double et, const int list[14],
 /** Evaluates target-center state vector compatible with legacy jpl_pleph. */
 int DLL_FUNC jpl_pleph(void* ephem, double et, int ntarg,
                        int ncent, double rrd[6], int calc_velocity);
+/** Evaluates target-center state vector in SI units (m, m/s). */
+int DLL_FUNC jpl_pleph_si(void* ephem, double et, int ntarg,
+                          int ncent, double rrd_si[6], int calc_velocity);
 /** Gets legacy double metadata field by tag. */
 double DLL_FUNC jpl_get_double(const void* ephem, int value);
 /** Gets legacy integer metadata field by tag. */

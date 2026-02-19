@@ -269,4 +269,25 @@ Result<State6> Ephemeris::Pleph(const double jed_tdb, const Body target, const B
   return out;
 }
 
+Result<State6Si> Ephemeris::PlephSi(const double jed_tdb, const Body target, const Body center,
+                                    const bool want_velocity, Workspace& workspace) const {
+  const auto state_au = Pleph(jed_tdb, target, center, want_velocity, workspace);
+  if (!state_au.has_value()) {
+    return state_au.error();
+  }
+
+  constexpr double kSecondsPerDay = 86400.0;
+  const double au_m = metadata_.au_km * 1000.0;
+  const double au_per_day_to_m_per_s = au_m / kSecondsPerDay;
+
+  State6Si out{};
+  out.pv[0] = state_au.value().pv[0] * au_m;
+  out.pv[1] = state_au.value().pv[1] * au_m;
+  out.pv[2] = state_au.value().pv[2] * au_m;
+  out.pv[3] = state_au.value().pv[3] * au_per_day_to_m_per_s;
+  out.pv[4] = state_au.value().pv[4] * au_per_day_to_m_per_s;
+  out.pv[5] = state_au.value().pv[5] * au_per_day_to_m_per_s;
+  return out;
+}
+
 }  // namespace jpl::eph

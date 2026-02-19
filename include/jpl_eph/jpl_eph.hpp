@@ -84,6 +84,11 @@ struct State6 {
   std::array<double, 6> pv{};
 };
 
+/** Position/velocity state vector in meters and meters per second. */
+struct State6Si {
+  std::array<double, 6> pv{};
+};
+
 /** Parsed ephemeris metadata from binary header and layout. */
 struct Metadata {
   double ephem_start{0.0};
@@ -112,6 +117,9 @@ class Ephemeris {
   /** Computes target-center state vector at epoch. */
   Result<State6> Pleph(double jed_tdb, Body target, Body center,
                        bool want_velocity, Workspace& workspace) const;
+  /** Computes target-center state vector at epoch in SI units (m, m/s). */
+  Result<State6Si> PlephSi(double jed_tdb, Body target, Body center,
+                           bool want_velocity, Workspace& workspace) const;
 
   /** Computes list-based state quantities equivalent to legacy jpl_state. */
   Result<int> State(double jed_tdb, const std::array<int, 14>& list,
