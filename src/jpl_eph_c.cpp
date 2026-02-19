@@ -6,8 +6,12 @@
 #include "jpl_eph/jpl_eph_c.h"
 
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstring>
+#include <fstream>
 #include <new>
+#include <vector>
 
 namespace {
 
@@ -200,8 +204,92 @@ const char* DLL_FUNC jpl_get_ephem_name(const void* ephem) {
   return handle->ephemeris->GetMetadata().name.c_str();
 }
 
-int DLL_FUNC make_sub_ephem(void*, const char*, double, double) {
-  return JPL_EPH_READ_ERROR;
+int DLL_FUNC make_sub_ephem(void* ephem, const char* sub_filename,
+                           double start_jd, double end_jd) {
+  if (ephem == nullptr || sub_filename == nullptr) {
+    return JPL_EPH_INVALID_INDEX;
+  }
+  auto* handle = static_cast<LegacyHandle*>(ephem);
+  const auto& meta = handle->ephemeris->GetMetadata();
+
+  if (start_jd < meta.ephem_start) {
+    start_jd = meta.ephem_start;
+  }
+  if (end_jd > meta.ephem_end) {
+    end_jd = meta.ephem_end;
+  }
+  if (start_jd >= end_jd) {
+    return JPL_EPH_INVALID_INDEX;
+  }
+
+  const auto start_block = static_cast<long>(std::floor((start_jd - meta.ephem_start) / meta.ephem_step));
+  const auto end_block = static_cast<long>(std::ceil((end_jd - meta.ephem_start) / meta.ephem_step));
+
+  const double snapped_start = meta.ephem_start + static_cast<double>(start_block) * meta.ephem_step;
+  const double snapped_end = meta.ephem_start + static_cast<double>(end_block) * meta.ephem_step;
+
+  std::ifstream input(handle->ephemeris->Path(), std::ios::binary);
+  std::ofstream output(sub_filename, std::ios::binary | std::ios::trunc);
+  if (!input.is_open() || !output.is_open()) {
+    return JPL_EPH_READ_ERROR;
+  }
+
+  std::vector<char> record(meta.recsize);
+
+  auto write_f64 = [](char* dst, const double val, const bool swap) {
+    auto raw = std::bit_cast<std::uint64_t>(val);
+    if (swap) {
+      raw = ((raw & 0x00000000000000FFull) << 56u) |
+            ((raw & 0x000000000000FF00ull) << 40u) |
+            ((raw & 0x0000000000FF0000ull) << 24u) |
+            ((raw & 0x00000000FF000000ull) << 8u) |
+            ((raw & 0x000000FF00000000ull) >> 8u) |
+            ((raw & 0x0000FF0000000000ull) >> 24u) |
+            ((raw & 0x00FF000000000000ull) >> 40u) |
+            ((raw & 0xFF00000000000000ull) >> 56u);
+    }
+    std::memcpy(dst, &raw, sizeof(raw));
+  };
+
+  input.seekg(0, std::ios::beg);
+  input.read(record.data(), static_cast<std::streamsize>(record.size()));
+  if (!input) {
+    return JPL_EPH_READ_ERROR;
+  }
+
+  write_f64(record.data() + 2652, snapped_start, meta.swap_bytes);
+  write_f64(record.data() + 2660, snapped_end, meta.swap_bytes);
+  output.write(record.data(), static_cast<std::streamsize>(record.size()));
+  if (!output) {
+    return JPL_EPH_READ_ERROR;
+  }
+
+  input.read(record.data(), static_cast<std::streamsize>(record.size()));
+  if (!input) {
+    return JPL_EPH_READ_ERROR;
+  }
+  output.write(record.data(), static_cast<std::streamsize>(record.size()));
+  if (!output) {
+    return JPL_EPH_READ_ERROR;
+  }
+
+  input.seekg(static_cast<std::streamoff>((start_block + 2L) * static_cast<long>(meta.recsize)), std::ios::beg);
+  if (!input) {
+    return JPL_EPH_FSEEK_ERROR;
+  }
+
+  for (long block = start_block; block < end_block; ++block) {
+    input.read(record.data(), static_cast<std::streamsize>(record.size()));
+    if (!input) {
+      return JPL_EPH_READ_ERROR;
+    }
+    output.write(record.data(), static_cast<std::streamsize>(record.size()));
+    if (!output) {
+      return JPL_EPH_READ_ERROR;
+    }
+  }
+
+  return 0;
 }
 
 int DLL_FUNC jpl_init_error_code(void) {
