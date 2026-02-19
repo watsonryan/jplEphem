@@ -1,6 +1,6 @@
 # jpl_eph C++20 Port
 
-Modern C++20 rewrite of Bill Gray's `jpl_eph` with:
+Modern C++20 implementation of methods to utilize the JPL DE ephemeris data:
 - RAII C++ API (`include/jpl_eph/jpl_eph.hpp`)
 - Legacy-compatible C API (`include/jpl_eph/jpl_eph_c.h`)
 - CMake + presets

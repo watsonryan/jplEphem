@@ -77,6 +77,37 @@ TEST(IntegrationRealData, OpenAndEvaluateMidpoint) {
   jpl_close_ephemeris(eph);
 }
 
+/** Verifies SI convenience method matches AU results converted to SI units. */
+TEST(IntegrationRealData, PlephSiMatchesAuConversion) {
+  const std::string eph_path = GetEnv("JPL_EPH_TEST_EPH");
+  if (eph_path.empty()) {
+    GTEST_SKIP() << "JPL_EPH_TEST_EPH not set";
+  }
+
+  void* eph = jpl_init_ephemeris(eph_path.c_str(), nullptr, nullptr);
+  ASSERT_NE(eph, nullptr) << "init error " << jpl_init_error_code();
+
+  const double start = jpl_get_double(eph, JPL_EPHEM_START_JD);
+  const double end = jpl_get_double(eph, JPL_EPHEM_END_JD);
+  const double jd = 0.5 * (start + end);
+  const double au_m = jpl_get_double(eph, JPL_EPHEM_AU_IN_KM) * 1000.0;
+  const double au_per_day_to_m_per_s = au_m / 86400.0;
+
+  std::array<double, 6> pv_au{};
+  std::array<double, 6> pv_si{};
+  ASSERT_EQ(jpl_pleph(eph, jd, 11, 3, pv_au.data(), 1), 0);
+  ASSERT_EQ(jpl_pleph_si(eph, jd, 11, 3, pv_si.data(), 1), 0);
+
+  EXPECT_DOUBLE_EQ(pv_si[0], pv_au[0] * au_m);
+  EXPECT_DOUBLE_EQ(pv_si[1], pv_au[1] * au_m);
+  EXPECT_DOUBLE_EQ(pv_si[2], pv_au[2] * au_m);
+  EXPECT_DOUBLE_EQ(pv_si[3], pv_au[3] * au_per_day_to_m_per_s);
+  EXPECT_DOUBLE_EQ(pv_si[4], pv_au[4] * au_per_day_to_m_per_s);
+  EXPECT_DOUBLE_EQ(pv_si[5], pv_au[5] * au_per_day_to_m_per_s);
+
+  jpl_close_ephemeris(eph);
+}
+
 /** Compares selected lines from testpo file against computed values. */
 TEST(IntegrationRealData, TestpoParitySample) {
   const std::string eph_path = GetEnv("JPL_EPH_TEST_EPH");
