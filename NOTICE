@@ -1,0 +1,6 @@
+Author: waston
+
+This repository is a C++20 rewrite inspired by Bill Gray's jpl_eph project:
+https://github.com/Bill-Gray/jpl_eph
+
+The original project is GPL-licensed. This rewrite remains GPL-3.0-or-later.

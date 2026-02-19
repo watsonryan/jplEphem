@@ -1,0 +1,23 @@
+# Author: waston
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Build artifacts
+build/
+out/
+
+# CMake
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+CTestTestfile.cmake
+Testing/
+
+# IDE/editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
