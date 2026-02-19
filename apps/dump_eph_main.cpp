@@ -6,6 +6,7 @@
 
 #include <iostream>
 
+/** Entry point for this CLI utility. */
 int main(int argc, char** argv) {
   if (argc != 2) {
     std::cerr << "usage: dump_eph <path-to-eph>\n";

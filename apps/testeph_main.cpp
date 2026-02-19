@@ -6,6 +6,7 @@
 
 #include <iostream>
 
+/** Entry point for this CLI utility. */
 int main(int argc, char** argv) {
   if (argc != 6) {
     std::cerr << "usage: testeph <path-to-eph> <jed_tdb> <target> <center> <vel:0|1>\n";

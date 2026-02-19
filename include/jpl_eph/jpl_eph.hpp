@@ -14,6 +14,7 @@
 
 namespace jpl::eph {
 
+/** Error category returned by library operations. */
 enum class ErrorCode {
   kOk = 0,
   kInvalidArgument,
@@ -23,29 +24,41 @@ enum class ErrorCode {
   kUnsupported
 };
 
+/** Structured status payload for failed operations. */
 struct Status {
   ErrorCode code{ErrorCode::kOk};
   std::string message{};
 };
 
+/** Tagged result container for value-or-error outcomes. */
 template <typename T>
 class Result {
  public:
+  /** Constructs a successful result from an lvalue. */
   Result(const T& value) : storage_(value) {}
+  /** Constructs a successful result from an rvalue. */
   Result(T&& value) : storage_(std::move(value)) {}
+  /** Constructs a failed result from an lvalue status. */
   Result(const Status& error) : storage_(error) {}
+  /** Constructs a failed result from an rvalue status. */
   Result(Status&& error) : storage_(std::move(error)) {}
 
+  /** Returns true when result contains a value. */
   [[nodiscard]] bool has_value() const { return std::holds_alternative<T>(storage_); }
+  /** Boolean conversion helper for success checks. */
   [[nodiscard]] explicit operator bool() const { return has_value(); }
+  /** Returns immutable successful value. */
   [[nodiscard]] const T& value() const { return std::get<T>(storage_); }
+  /** Returns mutable successful value. */
   [[nodiscard]] T& value() { return std::get<T>(storage_); }
+  /** Returns failure status. */
   [[nodiscard]] const Status& error() const { return std::get<Status>(storage_); }
 
  private:
   std::variant<T, Status> storage_;
 };
 
+/** Body identifiers matching legacy JPL numbering. */
 enum class Body : int {
   Mercury = 1,
   Venus = 2,
@@ -66,10 +79,12 @@ enum class Body : int {
   TtMinusTdb = 17
 };
 
+/** Position/velocity state vector in AU and AU/day. */
 struct State6 {
   std::array<double, 6> pv{};
 };
 
+/** Parsed ephemeris metadata from binary header and layout. */
 struct Metadata {
   double ephem_start{0.0};
   double ephem_end{0.0};
@@ -88,21 +103,29 @@ struct Metadata {
 
 class Workspace;
 
+/** Immutable ephemeris model with thread-local evaluation via Workspace. */
 class Ephemeris {
  public:
+  /** Opens and parses a binary JPL/INPOP ephemeris file. */
   static Result<std::shared_ptr<Ephemeris>> Open(const std::string& path);
 
+  /** Computes target-center state vector at epoch. */
   Result<State6> Pleph(double jed_tdb, Body target, Body center,
                        bool want_velocity, Workspace& workspace) const;
 
+  /** Computes list-based state quantities equivalent to legacy jpl_state. */
   Result<int> State(double jed_tdb, const std::array<int, 14>& list,
                     std::array<std::array<double, 6>, 13>& pv,
                     std::array<double, 4>& nut, bool barycentric,
                     Workspace& workspace) const;
 
+  /** Returns source file path used to open this model. */
   [[nodiscard]] const std::string& Path() const noexcept { return path_; }
+  /** Returns immutable metadata snapshot. */
   [[nodiscard]] const Metadata& GetMetadata() const noexcept { return metadata_; }
+  /** Returns loaded constant values. */
   [[nodiscard]] const std::vector<double>& ConstantValues() const noexcept { return constant_values_; }
+  /** Returns loaded constant names (6-char legacy tokens). */
   [[nodiscard]] const std::vector<std::array<char, 6>>& ConstantNames() const noexcept { return constant_names_; }
 
  private:
@@ -116,10 +139,14 @@ class Ephemeris {
   std::vector<double> constant_values_;
 };
 
+/** Mutable per-caller workspace that caches records and interpolation state. */
 class Workspace {
  public:
+  /** Constructs an empty workspace. */
   Workspace();
+  /** Destroys workspace and owned caches. */
   ~Workspace();
+  /** Returns cached solar-system-barycentric sun state. */
   [[nodiscard]] const std::array<double, 9>& PvSun() const noexcept { return pvsun; }
 
  private:

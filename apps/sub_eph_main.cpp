@@ -17,6 +17,7 @@ double YearToJd(const double year) {
 
 }  // namespace
 
+/** Entry point for this CLI utility. */
 int main(int argc, char** argv) {
   if (argc != 5) {
     std::cerr << "usage: sub_eph <input-eph> <output-eph> <start-year> <end-year>\n";

@@ -16,20 +16,31 @@
 extern "C" {
 #endif
 
+/** Opens ephemeris and optionally fills constant names and values. */
 void* DLL_FUNC jpl_init_ephemeris(const char* ephemeris_filename,
                                   char nam[][6], double* val);
+/** Releases resources associated with ephemeris handle. */
 void DLL_FUNC jpl_close_ephemeris(void* ephem);
+/** Evaluates list-based states compatible with legacy jpl_state behavior. */
 int DLL_FUNC jpl_state(void* ephem, double et, const int list[14],
                        double pv[][6], double nut[4], int bary);
+/** Evaluates target-center state vector compatible with legacy jpl_pleph. */
 int DLL_FUNC jpl_pleph(void* ephem, double et, int ntarg,
                        int ncent, double rrd[6], int calc_velocity);
+/** Gets legacy double metadata field by tag. */
 double DLL_FUNC jpl_get_double(const void* ephem, int value);
+/** Gets legacy integer metadata field by tag. */
 long DLL_FUNC jpl_get_long(const void* ephem, int value);
+/** Writes a sub-ephemeris file over the requested JD interval. */
 int DLL_FUNC make_sub_ephem(void* ephem, const char* sub_filename,
-                           double start_jd, double end_jd);
+                            double start_jd, double end_jd);
+/** Returns constant by index and writes associated 6-char constant name. */
 double DLL_FUNC jpl_get_constant(int idx, void* ephem, char* constant_name);
+/** Returns ephemeris short name token. */
 const char* DLL_FUNC jpl_get_ephem_name(const void* ephem);
+/** Returns status from last jpl_init_ephemeris call. */
 int DLL_FUNC jpl_init_error_code(void);
+/** Returns pointer to cached pvsun array. */
 double* DLL_FUNC jpl_get_pvsun_ptr(void* ephem);
 
 #define jpl_get_pvsun(ephem) jpl_get_pvsun_ptr(ephem)
