@@ -195,6 +195,12 @@ public:
   /// @return True for valid bodies with the required series. Records are checked on access.
   [[nodiscard]] bool supports(Body target, Body center) const noexcept;
 
+  /// @brief Read and validate all coefficient records touched by a closed interval.
+  /// @param start First TDB epoch, in either propagation direction.
+  /// @param stop Last TDB epoch. Equal endpoints validate a single record.
+  /// @return Success or a diagnostic identifying an invalid endpoint or zero-based record.
+  [[nodiscard]] Result<void> validate_records(TdbEpoch start, TdbEpoch stop) const;
+
   /// @brief Evaluate a relative Cartesian state in SI units.
   /// @param epoch TDB Julian date and signed offset in days.
   /// @param target Body whose state is requested.

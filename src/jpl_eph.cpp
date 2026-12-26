@@ -233,6 +233,26 @@ bool Ephemeris::supports(Body target, Body center) const noexcept {
   return present(target) && present(center);
 }
 
+Result<void> Ephemeris::validate_records(TdbEpoch start, TdbEpoch stop) const {
+  // Select exactly the same records as a lookup, including split dates at boundaries.
+  const auto a = locate(start, metadata_);
+  if (!a)
+    return std::unexpected(Status{a.error().code, "First endpoint: " + a.error().message});
+  const auto b = locate(stop, metadata_);
+  if (!b)
+    return std::unexpected(Status{b.error().code, "Last endpoint: " + b.error().message});
+  const auto [first, last] = std::minmax(a->index, b->index);
+  internal::BinaryReader reader(*path_);
+  std::vector<double> record(metadata_.ncoeff);
+  for (auto i = first; i <= last; ++i) {
+    const auto status = internal::read_record(reader, metadata_, i, record);
+    if (!status)
+      return std::unexpected(Status{status.error().code,
+                                    "record " + std::to_string(i) + ": " + status.error().message});
+  }
+  return {};
+}
+
 Result<Workspace::Storage *> Ephemeris::prepare(TdbEpoch epoch, Workspace &workspace) const {
   auto when = locate(epoch, metadata_);
   if (!when)

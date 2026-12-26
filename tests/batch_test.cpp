@@ -44,6 +44,15 @@ int main() {
   test::write_kernel(partial, 1., 1);
   const auto truncated = Ephemeris::open(partial).value();
   const std::array<TdbEpoch, 3> boundary{{{start + 32, -1.e-12}, {start + 32}, {start}}};
+  if (!model->validate_records({start + 64}, {start}) ||
+      model->validate_records({start, -1.e-12}, {start}) ||
+      model->validate_records({start}, {start + 64, 1.e-12}) ||
+      !truncated->validate_records(boundary[2], boundary[0]) ||
+      truncated->validate_records(boundary[1], boundary[1]) ||
+      truncated->validate_records(boundary[1], boundary[0])) {
+    std::cerr << "Record coverage must respect split TDB boundaries in both directions\n";
+    return 1;
+  }
   std::array<EarthEphemeris, 3> samples{};
   const auto failed = truncated->earth_ephemeris_batch(boundary, velocity, samples, batch);
   if (failed || failed.error().completed != 1 || failed.error().status.code != ErrorCode::kIo ||
