@@ -41,11 +41,11 @@ struct InterpolationTime {
 };
 
 /// @brief Interpolate a packed series, optionally including rates and accelerations.
-void Interp(InterpolationInfo &cache, std::span<const double> coefficients, InterpolationTime time,
-            std::size_t terms, std::size_t components, std::size_t intervals, int order,
-            std::span<double> output);
+void interpolate(InterpolationInfo &cache, std::span<const double> coefficients,
+                 InterpolationTime time, std::size_t terms, std::size_t components,
+                 std::size_t intervals, int order, std::span<double> output);
 
 /// @brief Number of independent components in a zero-based IPT row.
-int Dimension(int row);
+int dimension(std::size_t row);
 
 } // namespace jpl::eph::internal

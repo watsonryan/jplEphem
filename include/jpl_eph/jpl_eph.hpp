@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -35,6 +36,15 @@ struct Status {
 
 /// @brief A value on success or a diagnostic on failure.
 template <typename T> using Result = std::expected<T, Status>;
+
+/// @brief Failure of a batch query. Only the first completed outputs were written.
+struct BatchError {
+  std::size_t completed{}; ///< Number of valid results, or zero for a length mismatch.
+  Status status;           ///< Cause of the failure, including the original query diagnostic.
+};
+
+/// @brief Success for all epochs or the length of the valid prefix and the first failure.
+using BatchResult = std::expected<void, BatchError>;
 
 /// @brief Cartesian bodies with their JPL numerical identifiers.
 enum class Body : int {
@@ -112,6 +122,21 @@ struct TimeOffset {
   double seconds_per_day{}; ///< Rate of change in seconds per TDB day.
 };
 
+/// @brief Layout of one Chebyshev series in a DE coefficient record.
+struct SeriesDescriptor {
+  std::uint32_t offset{};    ///< One-based index of the first coefficient.
+  std::uint32_t terms{};     ///< Coefficients per component per subinterval.
+  std::uint32_t intervals{}; ///< Subintervals per record.
+
+  /// @brief Check whether the kernel supplies this series.
+  /// @return True when the series has coefficients.
+  [[nodiscard]] constexpr bool available() const noexcept { return terms != 0; }
+
+  /// @brief Compare the complete layout of two series.
+  /// @return True if all three fields match.
+  constexpr bool operator==(const SeriesDescriptor &) const = default;
+};
+
 /// @brief Header and record layout of a binary ephemeris.
 struct Metadata {
   double ephem_start{}; ///< First TDB Julian date, inclusive.
@@ -120,8 +145,9 @@ struct Metadata {
   std::uint32_t ncon{}; ///< Number of constants.
   double au_km{};       ///< Astronomical unit in kilometers.
   double emrat{};       ///< Earth-to-Moon mass ratio.
-  /// @brief One-based offset, terms per component and subintervals per record.
-  std::uint32_t ipt[15][3]{};
+  /// @brief Series in DE record order. Row 2 is the Earth-Moon barycenter, row 9 the geocentric
+  /// Moon.
+  std::array<SeriesDescriptor, 15> series{};
   std::uint32_t ephemeris_version{}; ///< Ephemeris version number.
   std::uint32_t kernel_size{};       ///< 32-bit words per record.
   std::uint32_t recsize{};           ///< Bytes per record.
@@ -135,11 +161,20 @@ struct Metadata {
 class Workspace final {
 public:
   /// @brief Start with no open reader.
-  Workspace();
+  Workspace() noexcept;
+  /// @brief Transfer the reader and cache. The source can be used again.
+  /// @param other Workspace to move from.
+  Workspace(Workspace &&other) noexcept;
+  /// @brief Replace this reader and cache. The source can be used again.
+  /// @param other Workspace to move from.
+  /// @return This workspace.
+  Workspace &operator=(Workspace &&other) noexcept;
   /// @brief Release the reader and cached record.
   ~Workspace();
 
 private:
+  Workspace(const Workspace &) = delete;
+  Workspace &operator=(const Workspace &) = delete;
   friend class Ephemeris;
   struct Storage;
   std::unique_ptr<Storage> storage_;
@@ -197,11 +232,11 @@ public:
   /// @param[out] output One SI state per epoch. A failed query leaves its slot and later slots
   /// untouched.
   /// @param[in,out] workspace Caller-owned storage.
-  /// @return Success or the first error with the failing index.
-  [[nodiscard]] Result<void> state_si_batch(std::span<const TdbEpoch> epochs, Body target,
-                                            Body center, DerivativeOrder order,
-                                            std::span<CartesianState> output,
-                                            Workspace &workspace) const;
+  /// @return Success or the first error with the number of completed samples.
+  [[nodiscard]] BatchResult state_si_batch(std::span<const TdbEpoch> epochs, Body target,
+                                           Body center, DerivativeOrder order,
+                                           std::span<CartesianState> output,
+                                           Workspace &workspace) const;
 
   /// @brief Sample both geocentric states in input order.
   /// @param epochs TDB dates, in any order.
@@ -209,11 +244,11 @@ public:
   /// @param[out] output One pair per epoch. A failed query leaves its slot and later slots
   /// untouched.
   /// @param[in,out] workspace Caller-owned storage.
-  /// @return Success or the first error with the failing index.
-  [[nodiscard]] Result<void> earth_ephemeris_batch(std::span<const TdbEpoch> epochs,
-                                                   DerivativeOrder order,
-                                                   std::span<EarthEphemeris> output,
-                                                   Workspace &workspace) const;
+  /// @return Success or the first error with the number of completed samples.
+  [[nodiscard]] BatchResult earth_ephemeris_batch(std::span<const TdbEpoch> epochs,
+                                                  DerivativeOrder order,
+                                                  std::span<EarthEphemeris> output,
+                                                  Workspace &workspace) const;
 
   /// @brief Read the two nutation angles and rates.
   /// @param epoch TDB epoch.

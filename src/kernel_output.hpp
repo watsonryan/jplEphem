@@ -8,20 +8,20 @@
 
 #include "binary_reader.hpp"
 #include "file_format.hpp"
-#include <vector>
 
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <system_error>
+#include <vector>
 
 namespace jpl::eph::internal {
 
 /// Keep incomplete conversions out of the destination, including on read failures.
 class KernelOutput {
 public:
-  explicit KernelOutput(const std::filesystem::path &path)
-      : destination_(path), temporary_(path.string() + ".partial") {
+  explicit KernelOutput(const std::filesystem::path &path) : destination_(path), temporary_(path) {
+    temporary_ += ".partial";
     output_.exceptions(std::ios::failbit | std::ios::badbit);
     output_.open(temporary_, std::ios::binary | std::ios::noreplace);
   }
@@ -52,18 +52,18 @@ private:
   // Opening a model intentionally defers record I/O. A converter must check
   // every output record, including the last one, before replacing a file.
   void verify() const {
-    const auto file = ParseEphemerisFile(temporary_.string());
+    const auto file = parse_ephemeris_file(temporary_);
     if (!file)
       throw std::runtime_error(file.error().message);
     const auto &meta = file->metadata;
-    BinaryReader reader(temporary_.string());
+    BinaryReader reader(temporary_);
     const auto count =
         static_cast<std::uint32_t>((meta.ephem_end - meta.ephem_start) / meta.ephem_step);
-    if (reader.Size() != (std::uint64_t{count} + 2) * meta.recsize)
+    if (reader.size() != (std::uint64_t{count} + 2) * meta.recsize)
       throw std::runtime_error("Output size does not match ephemeris coverage.");
     std::vector<double> record(meta.ncoeff);
     for (std::uint32_t i = 0; i < count; ++i) {
-      auto status = ReadRecord(reader, meta, i, record);
+      auto status = read_record(reader, meta, i, record);
       if (!status)
         throw std::runtime_error(status.error().message);
     }

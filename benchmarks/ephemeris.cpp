@@ -114,7 +114,7 @@ int main(int argc, char **argv) try {
   measure("paired_batch", nearby.size(), repetitions, [&](Workspace &ws) {
     const auto result = model->earth_ephemeris_batch(nearby, velocity, output, ws);
     if (!result)
-      throw std::runtime_error(result.error().message);
+      throw std::runtime_error(result.error().status.message);
     double sum = 0;
     for (const auto &pair : output)
       sum += signature(pair);

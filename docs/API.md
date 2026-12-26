@@ -57,22 +57,27 @@ const auto moon = (*model)->state_si(epoch, Body::Moon, Body::Earth,
 
 `supports(target, center)` checks series availability in the header. An
 absent series returns `ErrorCode::kUnsupported`. The library checks each
-record when it reads it. All queries return `std::expected<T, Status>`.
+record when it reads it. Scalar queries return `std::expected<T, Status>`.
 
 ## Batches
 
 `state_si_batch` and `earth_ephemeris_batch` accept spans of epochs and
 caller-owned results of the same length. They process epochs in input order
-and reuse the workspace. A length mismatch leaves the output untouched.
-On a failed query, the diagnostic gives the zero-based index. Only earlier
-entries contain results from the call.
+and return `BatchResult`, an alias for `std::expected<void, BatchError>`.
+On failure, `completed` counts the valid results and gives the zero-based
+index of the failed query. The remaining slots are unchanged. A length
+mismatch returns `kInvalidArgument` with zero completed samples before any
+query runs.
 
 ```cpp
 const std::array<TdbEpoch, 2> times{{epoch, {2451545.0, 10.0 / 86400.0}}};
 std::array<EarthEphemeris, 2> pairs;
 const auto result = (*model)->earth_ephemeris_batch(
     times, DerivativeOrder::velocity, pairs, workspace);
-if (!result) std::cerr << result.error().message << '\n';
+if (!result) {
+  const auto& error = result.error();
+  std::cerr << error.completed << " samples completed. " << error.status.message << '\n';
+}
 ```
 
 ## Ownership and interpolation
@@ -80,8 +85,9 @@ if (!result) std::cerr << result.error().message << '\n';
 `Ephemeris::open` reads metadata and constants once. Keep the file unchanged
 while the model is in use. Share the model between threads and give each
 worker a `Workspace`. A workspace opens its reader lazily and caches one
-record. Switching models replaces the reader. A failed read invalidates
-the cache, so a retry must read the file again.
+record. Moving a workspace transfers both. The source remains usable and
+opens a new reader on demand. Switching models replaces the reader.
+A failed read invalidates the cache, so a retry must read the file again.
 
 The reader accepts either byte order and packed records of up to 5,000
 doubles with up to 32 terms per component. It checks the record dates and
@@ -93,9 +99,20 @@ For a barycentric Earth state, the library subtracts the geocentric Moon
 state divided by `1 + EMRAT` from the barycenter. A Moon-relative-to-Earth
 query uses the geocentric series directly.
 
+## Upgrading from 0.2
+
+Rebuild against `find_package(jpl_eph 0.3 CONFIG REQUIRED)`. The batch
+return type changed. Read the failure code from `result.error().status.code`
+and the number of completed samples from `result.error().completed`.
+
+Use `metadata().series[row]` in place of the raw `ipt` table. Each descriptor
+has a one-based `offset`, a coefficient count per component (`terms`), and
+the number of subintervals per record (`intervals`). Check `available()`
+before using the offset. Rows keep their original zero-based order.
+
 ## Upgrading from 0.1
 
-Version 0.2 removes the C API, raw interpolation lists, and six-element
+Version 0.2 removed the C API, raw interpolation lists, and six-element
 state arrays. Port callers to the [C++23 header](../include/jpl_eph/jpl_eph.hpp)
 and rebuild downstream libraries and applications. The CMake target is
 `jpl::eph`. Use `Ephemeris::open` to obtain a shared immutable model.

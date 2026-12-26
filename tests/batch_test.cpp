@@ -35,15 +35,40 @@ int main() {
       }
     }
   }
-  if (model->state_si_batch(times, Moon, Earth, velocity, {}, batch) ||
+  if (!model->state_si_batch({}, Moon, Earth, velocity, {}, batch) ||
       !model->earth_ephemeris_batch({}, velocity, {}, batch))
     return 1;
-  auto invalid = times;
-  invalid[2].jd = start - 1;
-  pairs.fill({});
-  const auto status = model->earth_ephemeris_batch(invalid, velocity, pairs, batch);
-  if (status || status.error().code != ErrorCode::kOutOfRange || pairs[1].moon.position_m[0] == 0 ||
-      pairs[2].moon.position_m[0] != 0 || pairs[3].moon.position_m[0] != 0)
+
+  // Reject a short output before the first write, even when some samples fit.
+  const auto prior = output;
+  const auto short_result =
+      model->state_si_batch(times, Moon, Earth, velocity, std::span(output).first(2), batch);
+  if (short_result || short_result.error().completed != 0 ||
+      short_result.error().status.code != ErrorCode::kInvalidArgument || output != prior)
     return 1;
+
+  // Both APIs must identify the first bad epoch and preserve the remaining slots.
+  const CartesianState marker{{-1, -2, -3}};
+  for (std::size_t stop : {0u, 2u, 5u}) {
+    auto invalid = times;
+    invalid[stop].jd = start - 1;
+    output.fill(marker);
+    pairs.fill({marker, marker});
+    const auto states = model->state_si_batch(invalid, Moon, Earth, velocity, output, batch);
+    const auto combined = model->earth_ephemeris_batch(invalid, velocity, pairs, batch);
+    for (const auto *result : {&states, &combined}) {
+      if (*result || result->error().completed != stop ||
+          result->error().status.code != ErrorCode::kOutOfRange ||
+          result->error().status.message.empty())
+        return 1;
+    }
+    for (std::size_t i = 0; i < times.size(); ++i) {
+      const auto expected = i < stop ? model->earth_ephemeris(times[i], velocity, scalar).value()
+                                     : EarthEphemeris{marker, marker};
+      if (pairs[i].sun != expected.sun || pairs[i].moon != expected.moon ||
+          output[i] != expected.moon)
+        return 1;
+    }
+  }
   return 0;
 }

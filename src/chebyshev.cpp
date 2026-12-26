@@ -22,9 +22,9 @@ double evaluate(std::span<const double> coefficients, std::span<const double> ba
 
 } // namespace
 
-void Interp(InterpolationInfo &cache, std::span<const double> coefficients, InterpolationTime time,
-            std::size_t terms, std::size_t components, std::size_t intervals, int order,
-            std::span<double> output) {
+void interpolate(InterpolationInfo &cache, std::span<const double> coefficients,
+                 InterpolationTime time, std::size_t terms, std::size_t components,
+                 std::size_t intervals, int order, std::span<double> output) {
   assert(terms > 0 && terms <= kMaxCheby && intervals > 0);
   assert(coefficients.size() >= terms * components * intervals);
   assert(order >= 1 && order <= 3 && output.size() >= components * static_cast<std::size_t>(order));
@@ -75,7 +75,7 @@ void Interp(InterpolationInfo &cache, std::span<const double> coefficients, Inte
     output[2 * components + i] = evaluate(series(i), acceleration) * scale * scale;
 }
 
-int Dimension(int row) {
+int dimension(std::size_t row) {
   if (row == 11)
     return 2; // Nutations
   if (row == 14)

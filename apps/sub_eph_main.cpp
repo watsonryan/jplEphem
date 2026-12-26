@@ -40,7 +40,8 @@ int main(int argc, char **argv) try {
     return 1;
   }
   const auto &path = (*model)->path();
-  if (std::filesystem::exists(argv[2]) && std::filesystem::equivalent(path, argv[2])) {
+  const std::filesystem::path output(argv[2]);
+  if (std::filesystem::exists(output) && std::filesystem::equivalent(path, output)) {
     std::cerr << "Output would overwrite the input kernel.\n";
     return 1;
   }
@@ -58,7 +59,7 @@ int main(int argc, char **argv) try {
 
   std::ifstream in(path, std::ios::binary);
   in.exceptions(std::ios::failbit | std::ios::badbit);
-  jpl::eph::internal::KernelOutput destination(argv[2]);
+  jpl::eph::internal::KernelOutput destination(output);
   auto &out = destination.stream();
   std::vector<char> record(meta.recsize);
   const auto size = static_cast<std::streamsize>(record.size());

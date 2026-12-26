@@ -7,6 +7,7 @@
 #include "arguments.hpp"
 #include "jpl_eph/jpl_eph.hpp"
 
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -72,7 +73,7 @@ int main(int argc, char **argv) {
   }
   Table names;
   if (argc >= 3 && *argv[2]) {
-    std::ifstream in(argv[2]);
+    std::ifstream in(std::filesystem::path{argv[2]});
     if (!in) {
       std::cerr << "Cannot open " << argv[2] << '\n';
       return 1;
@@ -84,7 +85,7 @@ int main(int argc, char **argv) {
 
   auto lines = mass_lines(**model, names);
   if (argc == 4 && *argv[3]) {
-    std::ifstream in(argv[3]);
+    std::ifstream in(std::filesystem::path{argv[3]});
     if (!in) {
       std::cerr << "Cannot open " << argv[3] << '\n';
       return 1;

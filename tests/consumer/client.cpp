@@ -12,11 +12,12 @@
 #include <expected>
 #include <memory>
 #include <type_traits>
+#include <utility>
 
 int main() {
   using namespace jpl::eph;
   const test::Scratch tmp;
-  const auto path = tmp.dir / "consumer.de";
+  const auto path = tmp.dir / u8"Δ orbit 月.de";
   const auto missing = Ephemeris::open(path);
   if (missing || missing.error().code != ErrorCode::kIo)
     return 1;
@@ -35,5 +36,16 @@ int main() {
   const bool valid = pair && moon && std::abs(pair->sun.velocity_mps[1] - 1000.0) < 1e-8 &&
                      std::abs(moon->position_m[0] - 82000.0) < 1e-8 &&
                      pair->moon.position_m == moon->position_m;
-  return valid ? 0 : 1;
+  if (!valid || (*model)->path() != std::filesystem::canonical(path) ||
+      !(*model)->metadata().series[9].available())
+    return 1;
+  Workspace worker = std::move(workspace);
+  const std::array<TdbEpoch, 2> times{{epoch, {test::start - 1}}};
+  std::array<EarthEphemeris, 2> samples{};
+  const auto batch =
+      (*model)->earth_ephemeris_batch(times, DerivativeOrder::velocity, samples, worker);
+  return !batch && batch.error().completed == 1 &&
+                 batch.error().status.code == ErrorCode::kOutOfRange && samples[0].sun == pair->sun
+             ? 0
+             : 1;
 }

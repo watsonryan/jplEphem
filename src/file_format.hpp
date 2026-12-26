@@ -10,8 +10,8 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <span>
-#include <string>
 #include <vector>
 
 namespace jpl::eph::internal {
@@ -26,7 +26,7 @@ struct ParsedFile {
 };
 
 /// @brief Parse the two header records and determine the byte order and data layout.
-[[nodiscard]] Result<ParsedFile> ParseEphemerisFile(const std::string &path);
+[[nodiscard]] Result<ParsedFile> parse_ephemeris_file(const std::filesystem::path &path);
 
 /**
  * @brief Load and validate one coefficient record.
@@ -36,7 +36,7 @@ struct ParsedFile {
  * @param[out] destination Storage for exactly one record. Discard its contents on failure.
  * @return Success only if dates and coefficients are valid for this interval.
  */
-[[nodiscard]] Result<void> ReadRecord(BinaryReader &reader, const Metadata &metadata,
-                                      std::uint32_t record_index, std::span<double> destination);
+[[nodiscard]] Result<void> read_record(BinaryReader &reader, const Metadata &metadata,
+                                       std::uint32_t record_index, std::span<double> destination);
 
 } // namespace jpl::eph::internal

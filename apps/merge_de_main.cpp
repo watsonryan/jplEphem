@@ -28,7 +28,7 @@ bool compatible(const Ephemeris &a, const Ephemeris &b) {
   const auto &y = b.metadata();
   return x.ephemeris_version == y.ephemeris_version && x.ephem_step == y.ephem_step &&
          x.recsize == y.recsize && x.swap_bytes == y.swap_bytes && x.au_km == y.au_km &&
-         x.emrat == y.emrat && std::memcmp(x.ipt, y.ipt, sizeof(x.ipt)) == 0 &&
+         x.emrat == y.emrat && x.series == y.series &&
          std::ranges::equal(a.constant_names(), b.constant_names()) &&
          std::ranges::equal(a.constant_values(), b.constant_values()) &&
          std::fmod(x.ephem_start - y.ephem_start, x.ephem_step) == 0;
@@ -56,13 +56,16 @@ int main(int argc, char **argv) try {
     return 2;
   }
 
+  const std::filesystem::path destination(argv[1]);
+  const bool existing = std::filesystem::exists(destination);
   std::vector<std::shared_ptr<const Ephemeris>> inputs;
   for (int i = 2; i < argc; ++i) {
-    if (std::filesystem::exists(argv[1]) && std::filesystem::equivalent(argv[1], argv[i])) {
+    const std::filesystem::path source(argv[i]);
+    if (existing && std::filesystem::equivalent(destination, source)) {
       std::cerr << "Output would overwrite input " << argv[i] << '\n';
       return 1;
     }
-    auto model = Ephemeris::open(argv[i]);
+    auto model = Ephemeris::open(source);
     if (!model) {
       std::cerr << argv[i] << ": " << model.error().message << '\n';
       return 1;
@@ -94,7 +97,7 @@ int main(int argc, char **argv) try {
 
   std::vector<char> block(files.front()->metadata().recsize);
   const auto size = static_cast<std::streamsize>(block.size());
-  jpl::eph::internal::KernelOutput output(argv[1]);
+  jpl::eph::internal::KernelOutput output(destination);
   auto &out = output.stream();
   for (std::size_t i = 0; i < files.size(); ++i) {
     std::ifstream in(files[i]->path(), std::ios::binary);

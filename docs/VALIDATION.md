@@ -2,10 +2,11 @@
 
 Run the [release build](../README.md#build-and-test) for offline tests.
 The suite generates native and byte-swapped kernels. It exercises
-scalar and batch queries, Chebyshev derivatives, time and record boundaries, Earth-Moon
-geometry, failed reads, malformed files, concurrent queries, and the nine
-command-line tools. Separate clients compile against the relocated install
-and an embedded source build.
+scalar and batch queries, partial failures, workspace moves, non-ASCII
+file paths, Chebyshev derivatives, record boundaries, Earth-Moon geometry,
+malformed files, concurrent queries, and the nine command-line tools.
+Separate clients compile against the relocated install and an embedded
+source build.
 
 ## JPL reference comparison
 

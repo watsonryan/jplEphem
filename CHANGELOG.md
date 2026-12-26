@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.3.0 (unreleased)
+
+- Return the completed sample count and the original error from batch queries.
+  [Rebuild callers](docs/API.md#upgrading-from-02) for the new return type.
+- Replace the raw coefficient table with named series descriptors.
+- Transfer cached readers with move-only workspaces and preserve native file paths.
+
+## 0.2.0 (development snapshot)
 
 - Require C++23 and CMake 3.25. Install the `jpl::eph` package and C++ header.
   The C API and raw state buffers are gone. [Port and rebuild callers](docs/API.md#upgrading-from-01).

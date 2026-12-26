@@ -3,7 +3,7 @@
 # @author Watson
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.25)
-project(jpl_eph VERSION 0.2.0 LANGUAGES CXX)
+project(jpl_eph VERSION 0.3.0 LANGUAGES CXX)
 
 option(JPL_EPH_BUILD_TESTS "Build offline tests and the JPL reference driver" ${PROJECT_IS_TOP_LEVEL})
 option(JPL_EPH_BUILD_TOOLS "Build command-line tools" ${PROJECT_IS_TOP_LEVEL})

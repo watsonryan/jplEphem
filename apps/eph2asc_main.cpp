@@ -59,10 +59,10 @@ int main(int argc, char **argv) {
   const auto end =
       std::min(count - 1, static_cast<std::uint32_t>((last - meta.ephem_start) / meta.ephem_step));
 
-  jpl::eph::internal::BinaryReader reader((*model)->path().string());
+  jpl::eph::internal::BinaryReader reader((*model)->path());
   std::vector<double> data(meta.ncoeff);
   for (auto i = begin; i <= end; ++i) {
-    const auto loaded = jpl::eph::internal::ReadRecord(reader, meta, i, data);
+    const auto loaded = jpl::eph::internal::read_record(reader, meta, i, data);
     if (!loaded) {
       std::fprintf(stderr, "%s\n", loaded.error().message.c_str());
       return 1;

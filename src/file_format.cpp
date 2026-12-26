@@ -33,7 +33,7 @@ constexpr std::uint32_t kMaxWords = 5000;
 using Prefix = std::array<std::byte, kExtraNamesOffset>;
 
 /// @brief Decode the title token, retaining support for INPOP and kernels without NUMDE.
-void ReadTitle(const Prefix &prefix, Metadata &m) {
+void read_title(const Prefix &prefix, Metadata &m) {
   std::string_view title(reinterpret_cast<const char *>(prefix.data()), kTitleSize);
   title = title.substr(0, title.find('\0'));
   const bool inpop = title.starts_with("INPOP");
@@ -54,30 +54,33 @@ void ReadTitle(const Prefix &prefix, Metadata &m) {
   }
 }
 
+/// @brief Decode each little- or big-endian field without relying on C++ struct padding.
+SeriesDescriptor decode_series(const std::byte *bytes, bool swap) {
+  return {BinaryReader::read_u32(bytes, swap), BinaryReader::read_u32(bytes + 4, swap),
+          BinaryReader::read_u32(bytes + 8, swap)};
+}
+
 /// @brief Decode the original 12 series, NUMDE version and lunar libration pointers.
-Metadata Decode(const Prefix &prefix, bool swap) {
+Metadata decode_header(const Prefix &prefix, bool swap) {
   const auto *header = prefix.data() + kHeaderOffset;
   Metadata m{};
   m.swap_bytes = swap;
-  m.ephem_start = BinaryReader::ReadF64(header, swap);
-  m.ephem_end = BinaryReader::ReadF64(header + 8, swap);
-  m.ephem_step = BinaryReader::ReadF64(header + 16, swap);
-  m.ncon = BinaryReader::ReadU32(header + 24, swap);
-  m.au_km = BinaryReader::ReadF64(header + 28, swap);
-  m.emrat = BinaryReader::ReadF64(header + 36, swap);
-  const auto *ipt = header + 44;
-  for (std::size_t i = 0; i < 36; ++i) {
-    m.ipt[i / 3][i % 3] = BinaryReader::ReadU32(ipt + 4 * i, swap);
-  }
-  m.ephemeris_version = BinaryReader::ReadU32(ipt + 144, swap);
-  for (std::size_t i = 0; i < 3; ++i) {
-    m.ipt[12][i] = BinaryReader::ReadU32(ipt + 148 + 4 * i, swap);
-  }
-  ReadTitle(prefix, m);
+  m.ephem_start = BinaryReader::read_f64(header, swap);
+  m.ephem_end = BinaryReader::read_f64(header + 8, swap);
+  m.ephem_step = BinaryReader::read_f64(header + 16, swap);
+  m.ncon = BinaryReader::read_u32(header + 24, swap);
+  m.au_km = BinaryReader::read_f64(header + 28, swap);
+  m.emrat = BinaryReader::read_f64(header + 36, swap);
+  const auto *table = header + 44;
+  for (std::size_t i = 0; i < 12; ++i)
+    m.series[i] = decode_series(table + 12 * i, swap);
+  m.ephemeris_version = BinaryReader::read_u32(table + 144, swap);
+  m.series[12] = decode_series(table + 148, swap);
+  read_title(prefix, m);
   return m;
 }
 
-bool ValidHeader(const Metadata &m) {
+bool valid_header(const Metadata &m) {
   if (!std::isfinite(m.ephem_start) || !std::isfinite(m.ephem_end) ||
       !(m.ephem_step > 0 && m.ephem_step <= 128) ||
       !(m.au_km > 0 && std::isfinite(m.au_km * 1000) && std::isfinite(1. / m.au_km)) ||
@@ -90,18 +93,18 @@ bool ValidHeader(const Metadata &m) {
 }
 
 /// @brief Older converters clamp NCON to 400 and store additional names in the padding.
-bool IsExtraName(const std::array<std::byte, kNameSize> &raw) {
+bool is_extra_name(const std::array<std::byte, kNameSize> &raw) {
   const std::string_view text(reinterpret_cast<const char *>(raw.data()), raw.size());
   return text.find_first_not_of(' ') != std::string_view::npos &&
          std::ranges::all_of(text, [](char c) { return c >= ' ' && c <= '~'; });
 }
 
 /// @brief Resolve the variable-length header and validate all series before sizing records.
-Result<void> ReadLayout(BinaryReader &reader, Metadata &m) {
+Result<void> read_layout(BinaryReader &reader, Metadata &m) {
   std::size_t offset = kExtraNamesOffset;
   if (m.ncon == kFixedNames) {
     std::array<std::byte, kNameSize> raw{};
-    while (m.ncon < kMaxWords && reader.ReadExact(offset, raw) && IsExtraName(raw)) {
+    while (m.ncon < kMaxWords && reader.read_exact(offset, raw) && is_extra_name(raw)) {
       ++m.ncon;
       offset += kNameSize;
     }
@@ -111,19 +114,18 @@ Result<void> ReadLayout(BinaryReader &reader, Metadata &m) {
 
   if (m.ephemeris_version >= 430) {
     std::array<std::byte, 24> extra{};
-    if (!reader.ReadExact(offset, extra)) {
+    if (!reader.read_exact(offset, extra)) {
       return std::unexpected(Status{ErrorCode::kIo, "Incomplete extended pointer table"});
     }
-    for (std::size_t i = 0; i < 6; ++i) {
-      m.ipt[13 + i / 3][i % 3] = BinaryReader::ReadU32(extra.data() + 4 * i, m.swap_bytes);
-    }
+    m.series[13] = decode_series(extra.data(), m.swap_bytes);
+    m.series[14] = decode_series(extra.data() + 12, m.swap_bytes);
     offset += extra.size();
   }
 
   // Offsets are one-based. Each record begins with two Julian dates, then packed series.
   std::uint32_t words = 2;
-  for (int i = 0; i < 15; ++i) {
-    const auto [first, terms, intervals] = m.ipt[i];
+  for (std::size_t i = 0; i < m.series.size(); ++i) {
+    const auto [first, terms, intervals] = m.series[i];
     if (terms == 0 && intervals == 0) {
       continue;
     }
@@ -133,7 +135,7 @@ Result<void> ReadLayout(BinaryReader &reader, Metadata &m) {
     if (terms > kMaxCheby) {
       return std::unexpected(Status{ErrorCode::kUnsupported, "Too many Chebyshev coefficients"});
     }
-    const auto width = static_cast<std::uint32_t>(Dimension(i)) * terms;
+    const auto width = static_cast<std::uint32_t>(dimension(i)) * terms;
     if (intervals > (kMaxWords - words) / width) {
       return std::unexpected(
           Status{ErrorCode::kCorruptFile, "Coefficient record exceeds supported size"});
@@ -148,13 +150,13 @@ Result<void> ReadLayout(BinaryReader &reader, Metadata &m) {
         Status{ErrorCode::kCorruptFile, "Header or constants exceed record size"});
   }
   // Allow files with partial data coverage. Validate each data record only when queried.
-  if (reader.Size() < 2 * m.recsize) {
+  if (reader.size() < 2 * m.recsize) {
     return std::unexpected(Status{ErrorCode::kIo, "Incomplete header or constant record"});
   }
   return {};
 }
 
-bool Finite(std::span<const double> values) {
+bool all_finite(std::span<const double> values) {
   // Scan the full record so a vectorized reduction can reject NaNs and both infinities.
   unsigned invalid = 0;
   for (const double value : values)
@@ -164,26 +166,26 @@ bool Finite(std::span<const double> values) {
 
 } // namespace
 
-Result<ParsedFile> ParseEphemerisFile(const std::string &path) {
+Result<ParsedFile> parse_ephemeris_file(const std::filesystem::path &path) {
   BinaryReader reader(path);
-  if (!reader.IsOpen()) {
-    return std::unexpected(Status{ErrorCode::kIo, "Unable to open file: " + path});
+  if (!reader.is_open()) {
+    return std::unexpected(Status{ErrorCode::kIo, "Unable to open ephemeris file"});
   }
   Prefix prefix{};
-  if (!reader.ReadExact(0, prefix)) {
+  if (!reader.read_exact(0, prefix)) {
     return std::unexpected(Status{ErrorCode::kIo, "Incomplete DE header"});
   }
 
   ParsedFile parsed;
   auto &m = parsed.metadata;
-  m = Decode(prefix, false);
-  if (!ValidHeader(m)) {
-    m = Decode(prefix, true);
-    if (!ValidHeader(m)) {
+  m = decode_header(prefix, false);
+  if (!valid_header(m)) {
+    m = decode_header(prefix, true);
+    if (!valid_header(m)) {
       return std::unexpected(Status{ErrorCode::kCorruptFile, "Invalid DE header fields"});
     }
   }
-  if (auto layout = ReadLayout(reader, m); !layout) {
+  if (auto layout = read_layout(reader, m); !layout) {
     return std::unexpected(layout.error());
   }
   parsed.names.resize(m.ncon);
@@ -191,22 +193,22 @@ Result<ParsedFile> ParseEphemerisFile(const std::string &path) {
   static_assert(sizeof(parsed.names.front()) == kNameSize);
   std::memcpy(parsed.names.data(), prefix.data() + kNamesOffset, fixed * kNameSize);
   if (m.ncon > fixed &&
-      !reader.ReadExact(kExtraNamesOffset,
-                        std::as_writable_bytes(std::span(parsed.names).subspan(fixed)))) {
+      !reader.read_exact(kExtraNamesOffset,
+                         std::as_writable_bytes(std::span(parsed.names).subspan(fixed)))) {
     return std::unexpected(Status{ErrorCode::kIo, "Unable to read extended constant names"});
   }
   parsed.values.resize(m.ncon);
-  if (!reader.ReadDoubles(m.recsize, parsed.values, m.swap_bytes)) {
+  if (!reader.read_doubles(m.recsize, parsed.values, m.swap_bytes)) {
     return std::unexpected(Status{ErrorCode::kIo, "Unable to read constant values"});
   }
-  if (!Finite(parsed.values)) {
+  if (!all_finite(parsed.values)) {
     return std::unexpected(Status{ErrorCode::kCorruptFile, "Nonfinite ephemeris constant"});
   }
   return parsed;
 }
 
-Result<void> ReadRecord(BinaryReader &reader, const Metadata &m, std::uint32_t record_index,
-                        std::span<double> destination) {
+Result<void> read_record(BinaryReader &reader, const Metadata &m, std::uint32_t record_index,
+                         std::span<double> destination) {
   if (destination.size() != m.ncoeff) {
     return std::unexpected(Status{ErrorCode::kInvalidArgument, "Incorrect record buffer length"});
   }
@@ -214,11 +216,12 @@ Result<void> ReadRecord(BinaryReader &reader, const Metadata &m, std::uint32_t r
     return std::unexpected(Status{ErrorCode::kOutOfRange, "Record outside ephemeris range"});
   }
   const auto offset = (static_cast<std::uint64_t>(record_index) + 2) * m.recsize;
-  if (!reader.ReadDoubles(offset, destination, m.swap_bytes)) {
+  if (!reader.read_doubles(offset, destination, m.swap_bytes)) {
     return std::unexpected(Status{ErrorCode::kIo, "Unable to read ephemeris record"});
   }
   const double start = m.ephem_start + record_index * m.ephem_step;
-  if (destination[0] != start || destination[1] != start + m.ephem_step || !Finite(destination)) {
+  if (destination[0] != start || destination[1] != start + m.ephem_step ||
+      !all_finite(destination)) {
     return std::unexpected(Status{ErrorCode::kCorruptFile, "Invalid record dates or coefficients"});
   }
   return {};

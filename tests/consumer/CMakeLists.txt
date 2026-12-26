@@ -13,7 +13,12 @@ if(JPL_EPH_SOURCE)
     message(FATAL_ERROR "Embedding jpl_eph enabled unrelated development or install targets")
   endif()
 else()
-  find_package(jpl_eph 0.2 CONFIG REQUIRED PATHS "${JPL_EPH_PREFIX}" NO_DEFAULT_PATH)
+  # The public batch return type changed in 0.3. Keep 0.2 callers on their own ABI.
+  find_package(jpl_eph 0.2 CONFIG QUIET PATHS "${JPL_EPH_PREFIX}" NO_DEFAULT_PATH)
+  if(jpl_eph_FOUND)
+    message(FATAL_ERROR "A 0.2 caller would load an incompatible batch API")
+  endif()
+  find_package(jpl_eph 0.3 CONFIG REQUIRED PATHS "${JPL_EPH_PREFIX}" NO_DEFAULT_PATH)
 endif()
 
 enable_testing()

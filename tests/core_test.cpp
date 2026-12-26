@@ -12,6 +12,7 @@
 #include <iostream>
 #include <limits>
 #include <type_traits>
+#include <utility>
 
 namespace {
 using namespace jpl::eph;
@@ -27,6 +28,9 @@ void check(bool ok, const char *label) {
   }
 }
 bool near(double a, double b, double tolerance = 1e-8) { return std::abs(a - b) < tolerance; }
+static_assert(std::is_nothrow_move_constructible_v<Workspace>);
+static_assert(std::is_nothrow_move_assignable_v<Workspace>);
+static_assert(!std::is_copy_constructible_v<Workspace> && !std::is_copy_assignable_v<Workspace>);
 static_assert(!std::is_assignable_v<Ephemeris &, Ephemeris>);
 static_assert(!std::is_move_constructible_v<Ephemeris>);
 static_assert(
@@ -47,7 +51,24 @@ int main() {
     return eph.state_au({jd}, Sun, SolarSystemBarycenter, velocity, ws);
   };
   check(sun(*model, mid)->position_au[0] == 1, "Sun direction");
-  check(sun(*Ephemeris::open(other).value(), mid)->position_au[0] == -1, "New file");
+  // Move a warm reader over a different live reader, then reuse both moved-from workspaces.
+  {
+    const auto alternate = Ephemeris::open(other).value();
+    check(sun(*alternate, mid).value().position_au[0] == -1, "New file");
+    Workspace moved(std::move(ws));
+    check(sun(*model, mid).value().position_au[0] == 1, "Reuse after move construction");
+    check(alternate->state_au({mid}, Sun, SolarSystemBarycenter, velocity, moved)
+                  .value()
+                  .position_au[0] == -1,
+          "Moved workspace selects the requested kernel");
+    ws = std::move(moved);
+    check(sun(*alternate, mid).value().position_au[0] == -1,
+          "Move assignment replaces cached reader");
+    check(model->state_au({mid}, Sun, SolarSystemBarycenter, velocity, moved)
+                  .value()
+                  .position_au[0] == 1,
+          "Reuse after move assignment");
+  }
   write_kernel(other, 1);
   check(sun(*Ephemeris::open(other).value(), mid)->position_au[0] == 1, "Same path, new model");
   check(sun(*model, start)->position_au[0] == 1, "First record start");

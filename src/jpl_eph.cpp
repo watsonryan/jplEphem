@@ -103,16 +103,14 @@ CartesianState to_si(const AstronomicalState &state, double au_km, DerivativeOrd
 }
 
 template <class T, class Sample>
-Result<void> batch(std::span<const TdbEpoch> epochs, std::span<T> output, Sample sample) {
+BatchResult batch(std::span<const TdbEpoch> epochs, std::span<T> output, Sample sample) {
   if (epochs.size() != output.size())
-    return invalid("Expected one output per epoch");
+    return std::unexpected(
+        BatchError{0, {ErrorCode::kInvalidArgument, "Expected one output per epoch"}});
   for (std::size_t i = 0; i < epochs.size(); ++i) {
     auto value = sample(epochs[i]);
-    if (!value) {
-      auto status = std::move(value.error());
-      status.message = "Sample " + std::to_string(i) + ": " + status.message;
-      return std::unexpected(std::move(status));
-    }
+    if (!value)
+      return std::unexpected(BatchError{i, std::move(value.error())});
     output[i] = *value;
   }
   return {};
@@ -123,7 +121,7 @@ Result<void> batch(std::span<const TdbEpoch> epochs, std::span<T> output, Sample
 // a replacement file opened at the same path after the previous model closed.
 struct Workspace::Storage {
   explicit Storage(std::shared_ptr<const std::filesystem::path> source)
-      : path(std::move(source)), reader(path->string()) {}
+      : path(std::move(source)), reader(*path) {}
   std::shared_ptr<const std::filesystem::path> path;
   internal::BinaryReader reader;
   std::vector<double> coefficients;
@@ -132,10 +130,10 @@ struct Workspace::Storage {
   internal::InterpolationTime time{};
 
   void interpolate(const Metadata &m, std::size_t row, int orders, std::span<double> out) {
-    const auto [offset, terms, intervals] = m.ipt[row];
-    const auto dimension = internal::Dimension(static_cast<int>(row));
-    internal::Interp(basis, std::span(coefficients).subspan(offset - 1), time, terms, dimension,
-                     intervals, orders, out);
+    const auto [offset, terms, intervals] = m.series[row];
+    const auto dimension = internal::dimension(row);
+    internal::interpolate(basis, std::span(coefficients).subspan(offset - 1), time, terms,
+                          dimension, intervals, orders, out);
   }
 
   // Scale each native series before differencing, preserving the arithmetic of
@@ -193,7 +191,9 @@ struct Workspace::Storage {
   }
 };
 
-Workspace::Workspace() = default;
+Workspace::Workspace() noexcept = default;
+Workspace::Workspace(Workspace &&) noexcept = default;
+Workspace &Workspace::operator=(Workspace &&) noexcept = default;
 Workspace::~Workspace() = default;
 
 Ephemeris::Ephemeris(std::filesystem::path path, Metadata metadata,
@@ -206,8 +206,8 @@ Result<std::shared_ptr<const Ephemeris>> Ephemeris::open(const std::filesystem::
   auto path = std::filesystem::canonical(file, ec);
   if (ec)
     return std::unexpected(
-        Status{ErrorCode::kIo, "Cannot resolve ephemeris path: " + file.string()});
-  auto parsed = internal::ParseEphemerisFile(path.string());
+        Status{ErrorCode::kIo, "Cannot resolve ephemeris path: " + ec.message()});
+  auto parsed = internal::parse_ephemeris_file(path);
   if (!parsed)
     return std::unexpected(std::move(parsed.error()));
   return std::shared_ptr<const Ephemeris>(
@@ -221,13 +221,13 @@ bool Ephemeris::supports(Body target, Body center) const noexcept {
   if (target == center)
     return true;
   if (earth_moon(target, center))
-    return metadata_.ipt[lunar_index][1] != 0;
+    return metadata_.series[lunar_index].available();
   const auto present = [&](Body body) {
     if (body == SolarSystemBarycenter)
       return true;
     if (body == Earth || body == Moon)
-      return metadata_.ipt[emb_index][1] != 0 && metadata_.ipt[lunar_index][1] != 0;
-    return metadata_.ipt[series_index(body)][1] != 0;
+      return metadata_.series[emb_index].available() && metadata_.series[lunar_index].available();
+    return metadata_.series[series_index(body)].available();
   };
   return present(target) && present(center);
 }
@@ -239,14 +239,14 @@ Result<Workspace::Storage *> Ephemeris::prepare(TdbEpoch epoch, Workspace &works
   auto &storage = workspace.storage_;
   if (!storage || storage->path != path_) {
     auto next = std::make_unique<Workspace::Storage>(path_);
-    if (!next->reader.IsOpen())
+    if (!next->reader.is_open())
       return std::unexpected(Status{ErrorCode::kIo, "Cannot open workspace reader"});
     next->coefficients.resize(metadata_.ncoeff);
     storage = std::move(next);
   }
   if (storage->record != when->index) {
     auto read =
-        internal::ReadRecord(storage->reader, metadata_, when->index, storage->coefficients);
+        internal::read_record(storage->reader, metadata_, when->index, storage->coefficients);
     if (!read) {
       storage.reset();
       return std::unexpected(std::move(read.error()));
@@ -306,23 +306,23 @@ Result<EarthEphemeris> Ephemeris::earth_ephemeris(TdbEpoch epoch, DerivativeOrde
   return result;
 }
 
-Result<void> Ephemeris::state_si_batch(std::span<const TdbEpoch> epochs, Body target, Body center,
-                                       DerivativeOrder order, std::span<CartesianState> output,
-                                       Workspace &workspace) const {
+BatchResult Ephemeris::state_si_batch(std::span<const TdbEpoch> epochs, Body target, Body center,
+                                      DerivativeOrder order, std::span<CartesianState> output,
+                                      Workspace &workspace) const {
   return batch(epochs, output,
                [&](TdbEpoch t) { return state_si(t, target, center, order, workspace); });
 }
 
-Result<void> Ephemeris::earth_ephemeris_batch(std::span<const TdbEpoch> epochs,
-                                              DerivativeOrder order,
-                                              std::span<EarthEphemeris> output,
-                                              Workspace &workspace) const {
+BatchResult Ephemeris::earth_ephemeris_batch(std::span<const TdbEpoch> epochs,
+                                             DerivativeOrder order,
+                                             std::span<EarthEphemeris> output,
+                                             Workspace &workspace) const {
   return batch(epochs, output, [&](TdbEpoch t) { return earth_ephemeris(t, order, workspace); });
 }
 
 Result<std::array<double, 6>> Ephemeris::auxiliary(TdbEpoch epoch, std::size_t row,
                                                    Workspace &workspace) const {
-  if (!metadata_.ipt[row][1])
+  if (!metadata_.series[row].available())
     return std::unexpected(Status{ErrorCode::kUnsupported, "Auxiliary series absent from kernel"});
   auto storage = prepare(epoch, workspace);
   if (!storage)

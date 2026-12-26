@@ -115,27 +115,33 @@ void check_header(const fs::path &path, bool swap, bool capped) {
     f.u32(kHeader + 24, 400);
   }
   f.write(path);
-  const auto result = internal::ParseEphemerisFile(path.string());
+  const auto result = internal::parse_ephemeris_file(path);
   check(result.has_value(), "Valid extended header rejected");
   const auto &parsed = result.value();
   const auto &m = parsed.metadata;
   check(m.ncoeff == kWords && m.recsize == kBytes && m.kernel_size == 2 * kWords,
         "Extended pointers must contribute to the record size");
-  check(m.ephemeris_version == 440 && m.swap_bytes == swap && m.ipt[14][0] == 421,
-        "Wrong DE version, byte order, or TT-TDB offset");
+  check(m.ephemeris_version == 440 && m.swap_bytes == swap &&
+            m.series[14] == SeriesDescriptor{421, 2, 1},
+        "Wrong DE version, byte order, or TT-TDB descriptor");
+  check(m.series[0].offset == 3 && m.series[0].terms == 16 && m.series[0].intervals == 8 &&
+            !m.series[1].available() && m.series[12].available() &&
+            m.series[12] == SeriesDescriptor{409, 2, 1} &&
+            m.series[13] == SeriesDescriptor{415, 2, 1},
+        "Incorrect standard, absent or extended series descriptors");
   check(m.ncon == 401 && parsed.names.size() == 401 &&
             std::string_view(parsed.names.back().data(), 6) == "EXTRA " &&
             parsed.values.size() == 401 && parsed.values.front() == kAu &&
             parsed.values.back() == 4.25,
         "Bad extended constant names or values");
-  internal::BinaryReader reader(path.string());
+  internal::BinaryReader reader(path);
   std::array<double, kWords> record{};
-  check(internal::ReadRecord(reader, m, 1, record).has_value() && record.back() == 1.25,
+  check(internal::read_record(reader, m, 1, record).has_value() && record.back() == 1.25,
         "Wrong record stride or byte order");
-  check(!internal::ReadRecord(reader, m, 2, record), "Nonexistent record accepted");
-  check(!internal::ReadRecord(reader, m, 0, std::span(record).first(4)),
+  check(!internal::read_record(reader, m, 2, record), "Nonexistent record accepted");
+  check(!internal::read_record(reader, m, 0, std::span(record).first(4)),
         "Short destination accepted");
-  check(internal::ReadRecord(reader, m, 0, record).has_value() && record.back() == 0.25,
+  check(internal::read_record(reader, m, 0, record).has_value() && record.back() == 0.25,
         "Backward seek failed");
 
   // Access both extra series through the public API to check units and dimensions.
@@ -156,14 +162,14 @@ void check_records(const fs::path &path) {
     Fixture f(false);
     edit(f);
     f.write(path);
-    const auto parsed = internal::ParseEphemerisFile(path.string());
+    const auto parsed = internal::parse_ephemeris_file(path);
     check(parsed.has_value(), "Record validation must be lazy");
-    internal::BinaryReader reader(path.string());
+    internal::BinaryReader reader(path);
     std::array<double, kWords> record{};
     const auto &m = parsed.value().metadata;
-    const auto result = internal::ReadRecord(reader, m, 1, record);
+    const auto result = internal::read_record(reader, m, 1, record);
     check(!result && result.error().code == expected, "Unexpected status for bad second record");
-    check(internal::ReadRecord(reader, m, 0, record).has_value() && record.back() == 0.25,
+    check(internal::read_record(reader, m, 0, record).has_value() && record.back() == 0.25,
           "Valid first record unavailable after failed read");
   };
   reject_second([](Fixture &f) { f.data.pop_back(); }, ErrorCode::kIo);
@@ -195,7 +201,7 @@ void check_invalid_headers(const fs::path &path) {
     Fixture f(false);
     edit(f);
     f.write(path);
-    check(!internal::ParseEphemerisFile(path.string()), reason);
+    check(!internal::parse_ephemeris_file(path), reason);
   };
   reject([](Fixture &f) { f.number(kHeader + 28, 0); }, "Zero AU accepted");
   reject([](Fixture &f) { f.number(kHeader + 28, std::numeric_limits<double>::max()); },

@@ -37,7 +37,7 @@ cmake --install build/release --prefix "$PWD/build/install"
 Point your application’s `CMAKE_PREFIX_PATH` at that installation.
 
 ```cmake
-find_package(jpl_eph 0.2 CONFIG REQUIRED)
+find_package(jpl_eph 0.3 CONFIG REQUIRED)
 target_link_libraries(my_propagator PRIVATE jpl::eph)
 ```
 
