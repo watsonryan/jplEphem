@@ -1,147 +1,107 @@
-// Author: waston
+/**
+ * @file make_mu_main.cpp
+ * @brief Write asteroid GM relative to the conventional solar GM.
+ * @author Watson
+ */
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Builds asteroid mu list from JPL constants.
+#include "arguments.hpp"
+#include "jpl_eph/jpl_eph.hpp"
 
-#include "jpl_eph/jpl_eph_c.h"
-
-#include <algorithm>
-#include <cctype>
-#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
-#include <unordered_map>
+#include <string_view>
 #include <utility>
-#include <vector>
 
 namespace {
 
-/** Solar GM in AU^3/day^2 used by legacy tool output. */
+/// Conventional solar GM in AU³/day² used by the original mu table.
 constexpr double kSolarGm = 0.01720209895 * 0.01720209895;
+using Table = std::map<int, std::string>;
 
-/** Prints utility usage. */
-void PrintUsage() {
-  std::cerr << "usage: make_mu <ephemeris-file> [numbered-mps-file] [mu-template]\n";
-}
-
-/** Returns true if a constant name is MAxxxx asteroid mass. */
-bool IsAsteroidMassName(const char* name) {
-  return name[0] == 'M' && name[1] == 'A' &&
-         std::isdigit(static_cast<unsigned char>(name[2])) != 0;
-}
-
-/** Parses asteroid number from MAxxxx constant name. */
-int ParseAsteroidNumber(const char* name) {
-  return std::atoi(name + 2);
-}
-
-/** Loads asteroid names keyed by number from NumberedMPs.txt-like file. */
-std::unordered_map<int, std::string> LoadNames(const std::string& path) {
-  std::unordered_map<int, std::string> names;
-  std::ifstream in(path);
-  if (!in.is_open()) {
-    return names;
-  }
-
-  std::string line;
-  while (std::getline(in, line)) {
-    if (line.size() < 10) {
+/// Read the optional NumberedMPs table with names beginning in column ten.
+Table read_names(std::istream &in) {
+  Table names;
+  for (std::string line; std::getline(in, line);) {
+    int id{};
+    if (line.size() < 10 || !(std::istringstream(line.substr(0, 9)) >> id) || id <= 0)
       continue;
-    }
-    const int id = std::atoi(line.c_str());
-    if (id <= 0) {
-      continue;
-    }
-    std::string label = (line.size() > 9) ? line.substr(9) : std::string{};
-    while (!label.empty() && std::isspace(static_cast<unsigned char>(label.back())) != 0) {
-      label.pop_back();
-    }
-    names[id] = label;
+    auto label = line.substr(9);
+    label.erase(label.find_last_not_of(" \t\r\n") + 1);
+    names[id] = std::move(label);
   }
   return names;
 }
 
-}  // namespace
+/// Format MAxxxx constants in numeric order, including optional names.
+Table mass_lines(const jpl::eph::Ephemeris &model, const Table &names) {
+  Table lines;
+  for (std::size_t i = 0; i < model.constant_names().size(); ++i) {
+    const auto &name = model.constant_names()[i];
+    const std::string_view key(name.data(), name.size());
+    int id{};
+    if (!key.starts_with("MA") || !jpl::eph::cli::integer(key.substr(2), id) || id <= 0)
+      continue;
+    std::ostringstream line;
+    line << std::setw(6) << id << std::scientific << std::setw(12) << std::setprecision(5)
+         << model.constant_values()[i] / kSolarGm;
+    const auto it = names.find(id);
+    if (it != names.end() && !it->second.empty())
+      line << ' ' << it->second;
+    lines[id] = line.str();
+  }
+  return lines;
+}
 
-/** Entry point for `make_mu` utility. */
-int main(int argc, char** argv) {
+} // namespace
+
+/// Replace matching rows in the requested template, then append new asteroids.
+int main(int argc, char **argv) {
   if (argc < 2 || argc > 4) {
-    PrintUsage();
+    std::cerr << "usage: make_mu <ephemeris-file> [numbered-mps-file] [mu-template]\n";
     return 2;
   }
 
-  const std::string names_path = (argc >= 3) ? argv[2] : "";
-  const std::string template_path = (argc >= 4) ? argv[3] : "";
-
-  const auto asteroid_names = names_path.empty() ? std::unordered_map<int, std::string>{}
-                                                 : LoadNames(names_path);
-
-  void* eph = jpl_init_ephemeris(argv[1], nullptr, nullptr);
-  if (eph == nullptr) {
-    std::cerr << "failed to load ephemeris: error " << jpl_init_error_code() << "\n";
+  const auto model = jpl::eph::Ephemeris::open(argv[1]);
+  if (!model) {
+    std::cerr << model.error().message << '\n';
     return 1;
   }
-
-  std::vector<std::pair<int, std::string>> generated;
-  const int n_constants = static_cast<int>(jpl_get_long(eph, JPL_EPHEM_N_CONSTANTS));
-  for (int i = 0; i < n_constants; ++i) {
-    char cname[7]{};
-    const double value = jpl_get_constant(i, eph, cname);
-    if (!IsAsteroidMassName(cname)) {
-      continue;
+  Table names;
+  if (argc >= 3 && *argv[2]) {
+    std::ifstream in(argv[2]);
+    if (!in) {
+      std::cerr << "Cannot open " << argv[2] << '\n';
+      return 1;
     }
-
-    const int asteroid = ParseAsteroidNumber(cname);
-    if (asteroid <= 0) {
-      continue;
-    }
-
-    const double mu_ratio = value / kSolarGm;
-    std::ostringstream oss;
-    oss.setf(std::ios::scientific);
-    oss << std::setw(6) << asteroid << std::setw(12) << std::setprecision(5) << mu_ratio;
-    auto it = asteroid_names.find(asteroid);
-    if (it != asteroid_names.end() && !it->second.empty()) {
-      oss << " " << it->second;
-    }
-    oss << "\n";
-    generated.emplace_back(asteroid, oss.str());
-  }
-  jpl_close_ephemeris(eph);
-
-  std::sort(generated.begin(), generated.end(), [](const auto& a, const auto& b) {
-    return a.first < b.first;
-  });
-
-  std::unordered_map<int, std::string> generated_map;
-  for (const auto& [id, line] : generated) {
-    generated_map[id] = line;
+    names = read_names(in);
+    if (in.bad())
+      return 1;
   }
 
-  if (!template_path.empty()) {
-    std::ifstream in(template_path);
-    std::string line;
-    while (std::getline(in, line)) {
-      if (!line.empty() && line[0] == ';') {
-        std::cout << line << "\n";
-        continue;
-      }
-      const int id = std::atoi(line.c_str());
-      auto it = generated_map.find(id);
-      if (it != generated_map.end()) {
-        std::cout << it->second;
-        generated_map.erase(it);
+  auto lines = mass_lines(**model, names);
+  if (argc == 4 && *argv[3]) {
+    std::ifstream in(argv[3]);
+    if (!in) {
+      std::cerr << "Cannot open " << argv[3] << '\n';
+      return 1;
+    }
+    for (std::string text; std::getline(in, text);) {
+      int id{};
+      if ((std::istringstream(text) >> id) && lines.contains(id)) {
+        std::cout << lines.at(id) << '\n';
+        lines.erase(id);
       } else {
-        std::cout << line << "\n";
+        std::cout << text << '\n';
       }
     }
+    if (in.bad())
+      return 1;
   }
-
-  for (const auto& [id, line] : generated_map) {
-    (void)id;
-    std::cout << line;
-  }
-  return 0;
+  for (const auto &[id, line] : lines)
+    std::cout << line << '\n';
+  return std::cout.flush() ? 0 : 1;
 }

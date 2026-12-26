@@ -1,43 +1,84 @@
-// Author: waston
+/**
+ * @file sub_eph_main.cpp
+ * @brief Extract complete DE records without changing their byte order or coefficients.
+ * @author Watson
+ */
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Extract sub-ephemeris utility.
+#include "arguments.hpp"
+#include "jpl_eph/jpl_eph.hpp"
+#include "kernel_output.hpp"
 
-#include "jpl_eph/jpl_eph_c.h"
-
-#include <cstdlib>
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <vector>
 
 namespace {
-
-constexpr double kJ2000 = 2451545.0;
-
-double YearToJd(const double year) {
-  return kJ2000 + (year - 2000.0) * 365.25;
+/// Update a packed header date in the same byte order as the input file.
+void write_date(char *field, double jd, bool swap) {
+  auto bits = std::bit_cast<std::uint64_t>(jd);
+  if (swap)
+    bits = std::byteswap(bits);
+  std::memcpy(field, &bits, sizeof(bits));
 }
+} // namespace
 
-}  // namespace
-
-/** Entry point for this CLI utility. */
-int main(int argc, char** argv) {
-  if (argc != 5) {
-    std::cerr << "usage: sub_eph <input-eph> <output-eph> <start-year> <end-year>\n";
+int main(int argc, char **argv) try {
+  double first{}, last{};
+  if (argc != 5 || !jpl::eph::cli::years(argv[3], argv[4], first, last) || first == last) {
+    std::cerr << "usage: sub_eph <input> <output> <start-year> <end-year>\n";
     return 2;
   }
-
-  void* ephem = jpl_init_ephemeris(argv[1], nullptr, nullptr);
-  if (ephem == nullptr) {
-    std::cerr << "failed to load input ephemeris\n";
+  const auto model = jpl::eph::Ephemeris::open(argv[1]);
+  if (!model) {
+    std::cerr << model.error().message << '\n';
     return 1;
   }
-
-  const double start_jd = YearToJd(std::atof(argv[3]));
-  const double end_jd = YearToJd(std::atof(argv[4]));
-  const int rc = make_sub_ephem(ephem, argv[2], start_jd, end_jd);
-  jpl_close_ephemeris(ephem);
-
-  if (rc != 0) {
-    std::cerr << "make_sub_ephem failed with code " << rc << "\n";
+  const auto &path = (*model)->path();
+  if (std::filesystem::exists(argv[2]) && std::filesystem::equivalent(path, argv[2])) {
+    std::cerr << "Output would overwrite the input kernel.\n";
     return 1;
   }
+  const auto &meta = (*model)->metadata();
+  first = std::max(first, meta.ephem_start);
+  last = std::min(last, meta.ephem_end);
+  if (first >= last) {
+    std::cerr << "Requested years are outside the ephemeris.\n";
+    return 1;
+  }
+  const auto begin =
+      static_cast<std::int64_t>(std::floor((first - meta.ephem_start) / meta.ephem_step));
+  const auto end =
+      static_cast<std::int64_t>(std::ceil((last - meta.ephem_start) / meta.ephem_step));
+
+  std::ifstream in(path, std::ios::binary);
+  in.exceptions(std::ios::failbit | std::ios::badbit);
+  jpl::eph::internal::KernelOutput destination(argv[2]);
+  auto &out = destination.stream();
+  std::vector<char> record(meta.recsize);
+  const auto size = static_cast<std::streamsize>(record.size());
+  // Record zero holds the date limits. Record one holds the constants.
+  in.read(record.data(), size);
+  write_date(record.data() + 2652, meta.ephem_start + static_cast<double>(begin) * meta.ephem_step,
+             meta.swap_bytes);
+  write_date(record.data() + 2660, meta.ephem_start + static_cast<double>(end) * meta.ephem_step,
+             meta.swap_bytes);
+  out.write(record.data(), size);
+  in.read(record.data(), size);
+  out.write(record.data(), size);
+  in.seekg((begin + 2) * size);
+  for (auto i = begin; i < end; ++i) {
+    in.read(record.data(), size);
+    out.write(record.data(), size);
+  }
+  destination.finish();
   return 0;
+} catch (const std::exception &error) {
+  std::cerr << "sub_eph: " << error.what() << '\n';
+  return 1;
 }

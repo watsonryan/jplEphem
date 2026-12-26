@@ -1,10 +1,6 @@
 {
   "version": 6,
-  "cmakeMinimumRequired": {
-    "major": 3,
-    "minor": 23,
-    "patch": 0
-  },
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
   "configurePresets": [
     {
       "name": "base",
@@ -12,47 +8,62 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
-        "CMAKE_CXX_STANDARD": "20",
-        "CMAKE_CXX_EXTENSIONS": "OFF",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "JPL_EPH_WERROR": "ON",
         "JPL_EPH_BUILD_TESTS": "ON",
-        "JPL_EPH_BUILD_TOOLS": "ON"
+        "JPL_EPH_BUILD_TOOLS": "ON",
+        "JPL_EPH_BUILD_EXAMPLES": "ON",
+        "JPL_EPH_STRICT_FP": "ON",
+        "JPL_EPH_INSTALL": "ON"
+      }
+    },
+    { "name": "debug", "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" } },
+    { "name": "release", "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" } },
+    { "name": "shared", "inherits": "release", "cacheVariables": { "BUILD_SHARED_LIBS": "ON" } },
+    {
+      "name": "asan-ubsan", "inherits": "debug",
+      "cacheVariables": { "JPL_EPH_SANITIZER": "address,undefined", "JPL_EPH_INSTALL": "OFF" }
+    },
+    {
+      "name": "tsan", "inherits": "debug",
+      "cacheVariables": { "JPL_EPH_SANITIZER": "thread", "JPL_EPH_INSTALL": "OFF" }
+    },
+    {
+      "name": "reference", "inherits": "release",
+      "displayName": "Require a binary DE ephemeris and matching JPL testpo file",
+      "cacheVariables": {
+        "JPL_EPH_REQUIRE_DATA": "ON",
+        "JPL_EPH_TEST_EPH": "$env{JPL_EPH_TEST_EPH}",
+        "JPL_EPH_TESTPO": "$env{JPL_EPH_TESTPO}"
       }
     },
     {
-      "name": "macos-debug",
-      "inherits": "base",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
-      }
+      "name": "benchmark", "inherits": "release",
+      "cacheVariables": { "JPL_EPH_BUILD_BENCHMARKS": "ON", "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
     },
     {
-      "name": "macos-release",
-      "inherits": "base",
+      "name": "docs", "inherits": "release",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "JPL_EPH_BUILD_TESTS": "OFF"
+        "JPL_EPH_BUILD_DOCS": "ON",
+        "JPL_EPH_BUILD_TESTS": "OFF",
+        "JPL_EPH_BUILD_TOOLS": "OFF",
+        "JPL_EPH_BUILD_EXAMPLES": "OFF"
       }
     },
-    {
-      "name": "macos-sanitize",
-      "inherits": "base",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
-        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
-        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
-        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined"
-      }
-    },
-    {
-      "name": "macos-profile",
-      "inherits": "base",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
-      }
-    }
+    { "name": "macos-debug", "inherits": "debug" },
+    { "name": "macos-release", "inherits": "release" },
+    { "name": "macos-sanitize", "inherits": "asan-ubsan" },
+    { "name": "macos-profile", "inherits": "benchmark" }
   ],
   "buildPresets": [
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "shared", "configurePreset": "shared" },
+    { "name": "asan-ubsan", "configurePreset": "asan-ubsan" },
+    { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "reference", "configurePreset": "reference" },
+    { "name": "benchmark", "configurePreset": "benchmark" },
+    { "name": "docs", "configurePreset": "docs", "targets": ["jpl_eph_docs"] },
     { "name": "macos-debug", "configurePreset": "macos-debug" },
     { "name": "macos-release", "configurePreset": "macos-release" },
     { "name": "macos-sanitize", "configurePreset": "macos-sanitize" },
@@ -60,14 +71,21 @@
   ],
   "testPresets": [
     {
-      "name": "macos-debug",
-      "configurePreset": "macos-debug",
-      "output": { "outputOnFailure": true }
+      "name": "run", "hidden": true,
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
     },
-    {
-      "name": "macos-sanitize",
-      "configurePreset": "macos-sanitize",
-      "output": { "outputOnFailure": true }
-    }
+    { "name": "debug", "inherits": "run", "configurePreset": "debug" },
+    { "name": "release", "inherits": "run", "configurePreset": "release" },
+    { "name": "shared", "inherits": "run", "configurePreset": "shared" },
+    { "name": "asan-ubsan", "inherits": "run", "configurePreset": "asan-ubsan" },
+    { "name": "tsan", "inherits": "run", "configurePreset": "tsan" },
+    { "name": "reference", "inherits": "run", "configurePreset": "reference" },
+    { "name": "benchmark", "inherits": "run", "configurePreset": "benchmark" },
+    { "name": "docs", "inherits": "run", "configurePreset": "docs" },
+    { "name": "macos-debug", "inherits": "run", "configurePreset": "macos-debug" },
+    { "name": "macos-release", "inherits": "run", "configurePreset": "macos-release" },
+    { "name": "macos-sanitize", "inherits": "run", "configurePreset": "macos-sanitize" },
+    { "name": "macos-profile", "inherits": "run", "configurePreset": "macos-profile" }
   ]
 }

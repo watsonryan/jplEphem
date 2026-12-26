@@ -1,185 +1,214 @@
-// Author: waston
+/**
+ * @file integration_real_data_test.cpp
+ * @brief Check every supplied JPL testpo row and compare SI and astronomical states.
+ * @author Watson
+ */
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Integration tests against real JPL ephemeris/testpo assets.
-
-#include "jpl_eph/jpl_eph_c.h"
+#include "jpl_eph/jpl_eph.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <numeric>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 
-#include <gtest/gtest.h>
-
 namespace {
-
-/** Returns per-component tolerance consistent with legacy testeph behavior. */
-double MaxAcceptedError(int ntarg, int ncoord) {
-  if (ntarg <= 13 && ncoord <= 3) {
-    return 1e-14;
-  }
-  if (ntarg <= 13 && ncoord > 3) {
-    return 2e-17;
-  }
-  if (ntarg == 15 && ncoord > 3) {
-    return 1e-19;
-  }
-  return 0.0;
+// Retain the original testpo bounds in the native units of each series.
+double native_tolerance(int target, int coordinate) {
+  if (target <= 13)
+    return coordinate <= 3 ? 1e-14 : 2e-17;
+  return target == 15 && coordinate > 3 ? 1e-19 : 0.;
 }
 
-/** Returns environment variable string or empty string if unset. */
-std::string GetEnv(const char* key) {
-  const char* v = std::getenv(key);
-  return (v == nullptr) ? std::string{} : std::string(v);
+using namespace jpl::eph;
+using enum DerivativeOrder;
+
+template <typename T> T checked(Result<T> value) {
+  if (!value)
+    throw std::runtime_error(value.error().message);
+  return *value;
 }
 
-/** Computes legacy testeph roundoff_error from a parsed testpo line. */
-double ComputeRoundoffError(const char* line) {
-  const char* tptr = std::strchr(line + 30, '.');
-  if (tptr == nullptr) {
-    return 0.0;
-  }
-  ++tptr;
-  double roundoff_error = 0.5;
-  while (*tptr >= '0' && *tptr <= '9') {
-    ++tptr;
-    roundoff_error /= 10.0;
-  }
-  return roundoff_error;
+template <std::size_t N>
+double element(const std::array<double, N> &values, const std::array<double, N> &rates,
+               std::size_t i) {
+  return i < N ? values[i] : rates.at(i - N);
 }
 
-}  // namespace
-
-/** Verifies we can open real ephemeris and evaluate a representative state. */
-TEST(IntegrationRealData, OpenAndEvaluateMidpoint) {
-  const std::string eph_path = GetEnv("JPL_EPH_TEST_EPH");
-  if (eph_path.empty()) {
-    GTEST_SKIP() << "JPL_EPH_TEST_EPH not set";
+double coordinate(const Ephemeris &model, TdbEpoch t, int target, int center, std::size_t i,
+                  Workspace &ws) {
+  switch (target) {
+  case 14: {
+    const auto a = checked(model.nutations(t, ws));
+    return element(a.angles_rad, a.rates_rad_per_day, i);
   }
-
-  void* eph = jpl_init_ephemeris(eph_path.c_str(), nullptr, nullptr);
-  ASSERT_NE(eph, nullptr) << "init error " << jpl_init_error_code();
-
-  const double start = jpl_get_double(eph, JPL_EPHEM_START_JD);
-  const double end = jpl_get_double(eph, JPL_EPHEM_END_JD);
-  const double jd = 0.5 * (start + end);
-
-  std::array<double, 6> pv{};
-  const int rc = jpl_pleph(eph, jd, 3, 11, pv.data(), 1);
-  EXPECT_EQ(rc, 0);
-  for (double v : pv) {
-    EXPECT_TRUE(std::isfinite(v));
+  case 15: {
+    const auto a = checked(model.librations(t, ws));
+    return element(a.angles_rad, a.rates_rad_per_day, i);
   }
-
-  jpl_close_ephemeris(eph);
+  case 16: {
+    const auto a = checked(model.mantle_rotation(t, ws));
+    return element(a.angular_velocity_rad_per_day, a.angular_acceleration_rad_per_day2, i);
+  }
+  case 17: {
+    const auto a = checked(model.tt_minus_tdb(t, ws));
+    return i == 0 ? a.seconds : a.seconds_per_day;
+  }
+  default: {
+    const auto a = checked(model.state_au(t, Body(target), Body(center), velocity, ws));
+    return element(a.position_au, a.velocity_au_per_day, i);
+  }
+  }
 }
 
-/** Verifies SI convenience method matches AU results converted to SI units. */
-TEST(IntegrationRealData, PlephSiMatchesAuConversion) {
-  const std::string eph_path = GetEnv("JPL_EPH_TEST_EPH");
-  if (eph_path.empty()) {
-    GTEST_SKIP() << "JPL_EPH_TEST_EPH not set";
+bool check_pair(const Ephemeris &model, TdbEpoch t, Workspace &ws) {
+  for (const auto order : {position, velocity, acceleration}) {
+    const auto pair = checked(model.earth_ephemeris(t, order, ws));
+    if (pair.sun != checked(model.state_si(t, Body::Sun, Body::Earth, order, ws)) ||
+        pair.moon != checked(model.state_si(t, Body::Moon, Body::Earth, order, ws)))
+      return false;
   }
-
-  void* eph = jpl_init_ephemeris(eph_path.c_str(), nullptr, nullptr);
-  ASSERT_NE(eph, nullptr) << "init error " << jpl_init_error_code();
-
-  const double start = jpl_get_double(eph, JPL_EPHEM_START_JD);
-  const double end = jpl_get_double(eph, JPL_EPHEM_END_JD);
-  const double jd = 0.5 * (start + end);
-  const double au_m = jpl_get_double(eph, JPL_EPHEM_AU_IN_KM) * 1000.0;
-  const double au_per_day_to_m_per_s = au_m / 86400.0;
-
-  std::array<double, 6> pv_au{};
-  std::array<double, 6> pv_si{};
-  ASSERT_EQ(jpl_pleph(eph, jd, 11, 3, pv_au.data(), 1), 0);
-  ASSERT_EQ(jpl_pleph_si(eph, jd, 11, 3, pv_si.data(), 1), 0);
-
-  EXPECT_DOUBLE_EQ(pv_si[0], pv_au[0] * au_m);
-  EXPECT_DOUBLE_EQ(pv_si[1], pv_au[1] * au_m);
-  EXPECT_DOUBLE_EQ(pv_si[2], pv_au[2] * au_m);
-  EXPECT_DOUBLE_EQ(pv_si[3], pv_au[3] * au_per_day_to_m_per_s);
-  EXPECT_DOUBLE_EQ(pv_si[4], pv_au[4] * au_per_day_to_m_per_s);
-  EXPECT_DOUBLE_EQ(pv_si[5], pv_au[5] * au_per_day_to_m_per_s);
-
-  jpl_close_ephemeris(eph);
+  return true;
 }
 
-/** Compares selected lines from testpo file against computed values. */
-TEST(IntegrationRealData, TestpoParitySample) {
-  const std::string eph_path = GetEnv("JPL_EPH_TEST_EPH");
-  const std::string testpo_path = GetEnv("JPL_EPH_TESTPO");
-  if (eph_path.empty() || testpo_path.empty()) {
-    GTEST_SKIP() << "Set JPL_EPH_TEST_EPH and JPL_EPH_TESTPO for testpo parity";
-  }
-
-  const int max_cases = [] {
-    const std::string v = GetEnv("JPL_EPH_TESTPO_MAX_CASES");
-    if (v.empty()) {
-      return 200;
+// testpo has no Cartesian accelerations. Differentiate geocentric velocities
+// away from record and subinterval boundaries with a centered five-point stencil.
+double check_acceleration(const Ephemeris &model, Workspace &ws) {
+  constexpr double h = 120; // seconds
+  const auto &meta = model.metadata();
+  double worst = 0;
+  for (int i = 0; i < 128; ++i) {
+    const double date = std::lerp(meta.ephem_start, meta.ephem_end, (i + 0.5) / 128.);
+    // Sample inside the first lunar subinterval of the selected record.
+    const double start = meta.ephem_start +
+                         std::floor((date - meta.ephem_start) / meta.ephem_step) * meta.ephem_step;
+    for (auto body : {Body::Sun, Body::Moon}) {
+      const auto sample = [&](int step, DerivativeOrder order = velocity) {
+        return checked(
+            model.state_si({start, 0.125 + step * h / 86400.}, body, Body::Earth, order, ws));
+      };
+      const auto a = sample(0, acceleration).acceleration_mps2;
+      const auto lo = sample(-1).velocity_mps, hi = sample(1).velocity_mps;
+      const auto left = sample(-2).velocity_mps, right = sample(2).velocity_mps;
+      for (std::size_t k = 0; k < 3; ++k) {
+        const double numeric = (8 * (hi[k] - lo[k]) - (right[k] - left[k])) / (12 * h);
+        const double error = std::abs(a[k] - numeric);
+        if (!(error <= 5.e-13))
+          throw std::runtime_error("DE440 acceleration mismatch at JD " +
+                                   std::to_string(start + 0.125));
+        worst = std::max(worst, error);
+      }
     }
-    const int parsed = std::atoi(v.c_str());
-    return parsed > 0 ? parsed : 200;
-  }();
+  }
+  return worst;
+}
 
-  void* eph = jpl_init_ephemeris(eph_path.c_str(), nullptr, nullptr);
-  ASSERT_NE(eph, nullptr) << "init error " << jpl_init_error_code();
+bool midpoint(const Ephemeris &model, Workspace &ws) {
+  const auto &meta = model.metadata();
+  const TdbEpoch t{std::midpoint(meta.ephem_start, meta.ephem_end)};
+  const auto native = checked(model.state_au(t, Body::Sun, Body::Earth, acceleration, ws));
+  const auto si = checked(model.state_si(t, Body::Sun, Body::Earth, acceleration, ws));
+  const double meters = meta.au_km * 1000;
+  for (std::size_t i = 0; i < 3; ++i)
+    if (si.position_m[i] != native.position_au[i] * meters ||
+        si.velocity_mps[i] != native.velocity_au_per_day[i] * (meters / 86400) ||
+        si.acceleration_mps2[i] !=
+            native.acceleration_au_per_day2[i] * (meters / (86400. * 86400.)))
+      return false;
+  return true;
+}
+} // namespace
 
-  FILE* f = std::fopen(testpo_path.c_str(), "rb");
-  ASSERT_NE(f, nullptr);
-
-  char line[256];
-  bool saw_eot = false;
-  while (std::fgets(line, sizeof(line), f) != nullptr) {
-    if (std::strncmp(line, "EOT", 3) == 0) {
-      saw_eot = true;
+int main() try {
+  const auto *file = std::getenv("JPL_EPH_TEST_EPH");
+  const auto *testpo = std::getenv("JPL_EPH_TESTPO");
+  if (!file || !testpo) {
+    std::cerr << "Supply JPL_EPH_TEST_EPH and JPL_EPH_TESTPO\n";
+    return 1;
+  }
+  const auto model = checked(Ephemeris::open(file));
+  Workspace workspace;
+  if (!midpoint(*model, workspace)) {
+    std::cerr << "SI midpoint evaluation failed\n";
+    return 1;
+  }
+  std::ifstream input(testpo);
+  std::string line;
+  std::size_t row = 0, count = 0;
+  while (std::getline(input, line)) {
+    ++row;
+    if (line.starts_with("EOT"))
       break;
-    }
   }
-  ASSERT_TRUE(saw_eot);
-
-  double roundoff_error = 0.0;
-  int used = 0;
-  int compared = 0;
-  while (std::fgets(line, sizeof(line), f) != nullptr && used < max_cases) {
-    const std::size_t len = std::strlen(line);
-    if (len < 32 || line[0] == '\n') {
-      continue;
-    }
-
-    double et = 0.0;
-    int ntarg = 0;
-    int nctr = 0;
-    int ncoord = 0;
-    double answer = 0.0;
-    if (std::sscanf(line + 15, " %lf %d %d %d %lf", &et, &ntarg, &nctr, &ncoord, &answer) != 5) {
-      continue;
-    }
-    if (ncoord < 1 || ncoord > 6) {
-      continue;
-    }
-
-    if (roundoff_error == 0.0) {
-      roundoff_error = ComputeRoundoffError(line);
-    }
-
-    std::array<double, 6> r{};
-    const int rc = jpl_pleph(eph, et, ntarg, nctr, r.data(), 1);
-    ASSERT_EQ(rc, 0) << "jpl_pleph failed at line: " << line;
-
-    const double computed = r[static_cast<std::size_t>(ncoord - 1)];
-    const double del = std::fabs(computed - answer);
-    const double tol = MaxAcceptedError(ntarg, ncoord) + std::fabs(answer) * 1e-14 + roundoff_error;
-    EXPECT_LE(del, tol) << "line: " << line;
-
-    ++used;
-    ++compared;
+  if (!input) {
+    std::cerr << "Missing testpo header or EOT marker\n";
+    return 1;
   }
 
-  EXPECT_GT(compared, 0);
-  std::fclose(f);
-  jpl_close_ephemeris(eph);
+  double worst = 0;
+  while (std::getline(input, line)) {
+    ++row;
+    if (line.find_first_not_of(" \t\r") == std::string::npos)
+      continue;
+    std::uint32_t version;
+    int target, center, component;
+    std::string date, token, extra;
+    double jd;
+    std::istringstream record(line);
+    if (!(record >> version >> date >> jd >> target >> center >> component >> token) ||
+        (record >> extra) || version != model->metadata().ephemeris_version || !std::isfinite(jd) ||
+        target < 1 || target > 17 || (target <= 13 ? center < 1 || center > 13 : center != 0) ||
+        component < 1 ||
+        component > (target == 14   ? 4
+                     : target == 17 ? 2
+                                    : 6)) {
+      std::cerr << "Invalid or mismatched testpo row " << row << ": " << line << '\n';
+      return 1;
+    }
+    std::istringstream field(token);
+    double expected;
+    const auto point = token.find('.');
+    if (point == std::string::npos || point + 1 == token.size() ||
+        token.find_first_not_of("0123456789", point + 1) != std::string::npos ||
+        !(field >> expected) || !field.eof() || !std::isfinite(expected)) {
+      std::cerr << "Invalid reference value on row " << row << '\n';
+      return 1;
+    }
+    const auto places = token.size() - point - 1;
+    const double roundoff = 0.5 * std::pow(10.0, -static_cast<double>(places));
+    const double bound =
+        native_tolerance(target, component) + std::abs(expected) * 1e-14 + roundoff;
+    const double result = coordinate(*model, {jd}, target, center, component - 1, workspace);
+    const double delta = std::abs(result - expected);
+    if (!check_pair(*model, {jd}, workspace)) {
+      std::cerr << "Combined state mismatch on row " << row << '\n';
+      return 1;
+    }
+    if (!(delta <= bound)) {
+      std::cerr << std::setprecision(17) << "testpo row " << row << ": " << line << "\nerror "
+                << delta << ", tolerance " << bound << '\n';
+      return 1;
+    }
+    worst = std::max(worst, delta / bound);
+    ++count;
+  }
+  if (!input.eof() || !count) {
+    std::cerr << "Incomplete or empty testpo input\n";
+    return 1;
+  }
+  std::cout << count << " reference rows passed. Largest error / tolerance = " << worst << '\n';
+  if (model->metadata().ephemeris_version == 440) {
+    const auto error = check_acceleration(*model, workspace);
+    std::cout << "Largest acceleration difference = " << error << " m/s^2\n";
+  }
+  return 0;
+} catch (const std::exception &e) {
+  std::cerr << e.what() << '\n';
+  return 1;
 }

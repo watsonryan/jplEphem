@@ -1,19 +1,107 @@
-name: ci
+# @file ci.yml
+# @brief Verify offline builds, package consumers, sanitizers and public documentation.
+# @author Watson
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: jpl_eph
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      reference:
+        description: "Run the JPL reference suite on a provisioned runner (default branch only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-test:
-    runs-on: ubuntu-latest
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, cxx: g++-14,     preset: release }
+          - { os: ubuntu-24.04, cxx: clang++-18, preset: shared }
+          - { os: ubuntu-24.04, cxx: g++-14,     preset: asan-ubsan }
+          - { os: macos-latest, cxx: clang++,    preset: release }
+          - { os: macos-latest, cxx: clang++,    preset: tsan }
+          - { os: macos-latest, cxx: clang++,    preset: docs }
+    runs-on: ${{ matrix.os }}
+    env:
+      CXX: ${{ matrix.cxx }}
+      PRESET: ${{ matrix.preset }}
     steps:
-      - uses: actions/checkout@v4
-      - name: install tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - name: configure
-        run: cmake -S . -B build/linux-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DJPL_EPH_FETCH_DEPS=ON
-      - name: build
-        run: cmake --build build/linux-debug -j
-      - name: test
-        run: ctest --test-dir build/linux-debug --output-on-failure
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare Linux toolchain
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          packages=(ninja-build)
+          if [[ "$CXX" == clang++-18 ]]; then
+            packages+=(clang-18 libc++-18-dev libc++abi-18-dev)
+            echo 'CXXFLAGS=-stdlib=libc++' >> "$GITHUB_ENV"
+          else
+            packages+=(g++-14)
+          fi
+          sudo apt-get update
+          sudo apt-get install -y "${packages[@]}"
+      - name: Prepare macOS toolchain
+        if: runner.os == 'macOS'
+        run: |
+          command -v ninja || brew install ninja
+          if [[ "$PRESET" == docs ]]; then
+            command -v doxygen || brew install doxygen
+          fi
+      - name: Configure, build and test
+        run: |
+          "$CXX" --version
+          cmake --version
+          cmake --preset "$PRESET" -DJPL_EPH_BUILD_BENCHMARKS=ON
+          cmake --build --preset "$PRESET" --parallel 3
+          ctest --preset "$PRESET"
+
+  quality:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check formatting and static analysis
+        run: |
+          command -v ninja || brew install ninja
+          brew list --versions llvm@23 >/dev/null || brew install llvm@23
+          export PATH="$(brew --prefix llvm@23)/bin:$PATH"
+          clang-format --version
+          clang-tidy --version
+          cmake --preset release -DJPL_EPH_BUILD_CHECKS=ON -DJPL_EPH_BUILD_BENCHMARKS=ON
+          cmake --build --preset release --target jpl_eph_format jpl_eph_tidy
+
+  check-reference:
+    if: github.event_name == 'workflow_dispatch' && inputs.reference
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require the default branch and a dedicated runner
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REFERENCE_RUNNER: ${{ vars.JPL_EPH_REFERENCE_RUNNER }}
+        run: |
+          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
+          test -n "$REFERENCE_RUNNER"
+
+  reference:
+    needs: check-reference
+    runs-on: [self-hosted, "${{ vars.JPL_EPH_REFERENCE_RUNNER }}"]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Compare against the runner's DE ephemeris and testpo file
+        run: |
+          cmake --preset reference -DJPL_EPH_VERIFY_DE440=ON -DJPL_EPH_BUILD_BENCHMARKS=ON
+          cmake --build --preset reference --parallel 3
+          ctest --preset reference -L reference

@@ -1,0 +1,8 @@
+## @file jpl_ephConfig.cmake.in
+# @brief Import the installed ephemeris library as jpl::eph.
+# @author Watson
+# SPDX-License-Identifier: GPL-3.0-or-later
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/jpl_ephTargets.cmake")
+check_required_components(jpl_eph)

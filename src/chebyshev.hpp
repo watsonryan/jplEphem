@@ -1,11 +1,15 @@
-// Author: waston
+/**
+ * @file chebyshev.hpp
+ * @brief Interpolate Chebyshev series and their first two derivatives.
+ * @author Watson
+ */
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Chebyshev interpolation routines.
 
 #pragma once
 
 #include <array>
 #include <cstddef>
+#include <span>
 
 namespace jpl::eph::internal {
 
@@ -29,13 +33,19 @@ struct InterpolationInfo {
   }
 };
 
-/** Performs Chebyshev interpolation for positions/velocities/accelerations. */
-void Interp(InterpolationInfo& iinfo, const double* coef,
-            const std::array<double, 2>& t, std::size_t ncf,
-            std::size_t ncm, std::size_t na,
-            int velocity_flag, double* posvel);
+/// @brief Normalized record time with the residual kept separate until subinterval selection.
+struct InterpolationTime {
+  double fraction;
+  double step_days;
+  double residual{};
+};
 
-/** Returns component dimension for a JPL table quantity index. */
-int Dimension(int idx);
+/// @brief Interpolate a packed series, optionally including rates and accelerations.
+void Interp(InterpolationInfo &cache, std::span<const double> coefficients, InterpolationTime time,
+            std::size_t terms, std::size_t components, std::size_t intervals, int order,
+            std::span<double> output);
 
-}  // namespace jpl::eph::internal
+/// @brief Number of independent components in a zero-based IPT row.
+int Dimension(int row);
+
+} // namespace jpl::eph::internal

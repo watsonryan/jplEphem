@@ -1,26 +1,33 @@
-// Author: waston
+/**
+ * @file dump_eph_main.cpp
+ * @brief Dump key ephemeris metadata and constant summary.
+ * @author Watson
+ */
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Dump key ephemeris metadata and constant summary.
 
 #include "jpl_eph/jpl_eph.hpp"
 
+#include <algorithm>
+#include <iomanip>
 #include <iostream>
+#include <limits>
+#include <string>
 
-/** Entry point for this CLI utility. */
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
   if (argc != 2) {
     std::cerr << "usage: dump_eph <path-to-eph>\n";
     return 2;
   }
 
-  auto model = jpl::eph::Ephemeris::Open(argv[1]);
-  if (!model.has_value()) {
+  const auto model = jpl::eph::Ephemeris::open(argv[1]);
+  if (!model) {
     std::cerr << "open failed: " << model.error().message << "\n";
     return 1;
   }
 
-  const auto& m = model.value()->GetMetadata();
-  std::cout << "name: " << m.name << "\n";
+  const auto &m = (*model)->metadata();
+  std::cout << std::setprecision(std::numeric_limits<double>::max_digits10) << "name: " << m.name
+            << "\n";
   std::cout << "start_jd: " << m.ephem_start << "\n";
   std::cout << "end_jd: " << m.ephem_end << "\n";
   std::cout << "step_days: " << m.ephem_step << "\n";
@@ -32,8 +39,8 @@ int main(int argc, char** argv) {
   std::cout << "ncoeff: " << m.ncoeff << "\n";
   std::cout << "swap_bytes: " << (m.swap_bytes ? 1 : 0) << "\n";
 
-  const auto& names = model.value()->ConstantNames();
-  const auto& values = model.value()->ConstantValues();
+  const auto &names = (*model)->constant_names();
+  const auto &values = (*model)->constant_values();
   const std::size_t count = std::min<std::size_t>(names.size(), 10);
   for (std::size_t i = 0; i < count; ++i) {
     std::string name(names[i].data(), names[i].size());

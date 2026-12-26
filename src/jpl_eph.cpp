@@ -1,293 +1,361 @@
-// Author: waston
+/**
+ * @file jpl_eph.cpp
+ * @brief Evaluate JPL coefficient records and form relative states.
+ * @author Watson
+ */
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Core C++ API implementation.
-
 #include "jpl_eph/jpl_eph.hpp"
 
 #include "binary_reader.hpp"
 #include "chebyshev.hpp"
 #include "file_format.hpp"
 
-#include <array>
+#include <algorithm>
 #include <cmath>
-#include <cstring>
+#include <filesystem>
+#include <optional>
 #include <utility>
 
 namespace jpl::eph {
-
 namespace {
 
-using internal::BinaryReader;
-using internal::InterpolationInfo;
+using enum Body;
+using Series = std::array<double, 9>;
+constexpr std::size_t emb_index = 2;
+constexpr std::size_t lunar_index = 9;
 
-}  // namespace
+auto invalid(const char *message) {
+  return std::unexpected(Status{ErrorCode::kInvalidArgument, message});
+}
+
+auto overflow() {
+  return std::unexpected(Status{ErrorCode::kCorruptFile, "Nonfinite interpolated state"});
+}
+
+template <std::size_t N> bool finite(const std::array<double, N> &values) {
+  return std::ranges::all_of(values, [](double v) { return std::isfinite(v); });
+}
+
+bool finite(const CartesianState &state) {
+  return finite(state.position_m) && finite(state.velocity_mps) && finite(state.acceleration_mps2);
+}
+
+bool valid(Body body) { return body >= Mercury && body <= EarthMoonBarycenter; }
+bool valid(DerivativeOrder order) {
+  return order >= DerivativeOrder::position && order <= DerivativeOrder::acceleration;
+}
+
+bool earth_moon(Body target, Body center) {
+  return (target == Earth && center == Moon) || (target == Moon && center == Earth);
+}
+
+std::size_t series_index(Body body) {
+  if (body == EarthMoonBarycenter)
+    return emb_index;
+  return static_cast<std::size_t>(body) - 1;
+}
+
+struct RecordTime {
+  std::uint32_t index;
+  double fraction;
+  double residual;
+};
+
+// Recover the residual of the rounded JD sum. Add it back only after removing
+// the record's start date so that a sub-microsecond offset survives.
+Result<RecordTime> locate(TdbEpoch epoch, const Metadata &m) {
+  const double jd = epoch.jd + epoch.offset_days;
+  if (!std::isfinite(jd))
+    return invalid("Nonfinite TDB date");
+  const double part = jd - epoch.jd;
+  const double residual = (epoch.jd - (jd - part)) + (epoch.offset_days - part);
+  if (jd < m.ephem_start || jd > m.ephem_end || (jd == m.ephem_start && residual < 0) ||
+      (jd == m.ephem_end && residual > 0)) {
+    return std::unexpected(Status{ErrorCode::kOutOfRange, "Epoch outside ephemeris range"});
+  }
+
+  auto index = static_cast<std::uint32_t>((jd - m.ephem_start) / m.ephem_step);
+  double elapsed = jd - (m.ephem_start + index * m.ephem_step);
+  // JPL's endpoint convention evaluates an exact boundary in the preceding record.
+  if (elapsed + residual <= 0 && index > 0) {
+    --index;
+    elapsed += m.ephem_step;
+  }
+  return RecordTime{index, elapsed / m.ephem_step, residual / m.ephem_step};
+}
+
+AstronomicalState unpack(const Series &v) {
+  return {{v[0], v[1], v[2]}, {v[3], v[4], v[5]}, {v[6], v[7], v[8]}};
+}
+
+CartesianState to_si(const AstronomicalState &state, double au_km, DerivativeOrder order) {
+  constexpr double day = 86400;
+  const double meters = au_km * 1000;
+  CartesianState result;
+  for (std::size_t i = 0; i < 3; ++i) {
+    result.position_m[i] = state.position_au[i] * meters;
+    if (order >= DerivativeOrder::velocity)
+      result.velocity_mps[i] = state.velocity_au_per_day[i] * (meters / day);
+    if (order == DerivativeOrder::acceleration)
+      result.acceleration_mps2[i] = state.acceleration_au_per_day2[i] * (meters / (day * day));
+  }
+  return result;
+}
+
+template <class T, class Sample>
+Result<void> batch(std::span<const TdbEpoch> epochs, std::span<T> output, Sample sample) {
+  if (epochs.size() != output.size())
+    return invalid("Expected one output per epoch");
+  for (std::size_t i = 0; i < epochs.size(); ++i) {
+    auto value = sample(epochs[i]);
+    if (!value) {
+      auto status = std::move(value.error());
+      status.message = "Sample " + std::to_string(i) + ": " + status.message;
+      return std::unexpected(std::move(status));
+    }
+    output[i] = *value;
+  }
+  return {};
+}
+} // namespace
+
+// Each open model owns a unique path object. Holding it here also distinguishes
+// a replacement file opened at the same path after the previous model closed.
+struct Workspace::Storage {
+  explicit Storage(std::shared_ptr<const std::filesystem::path> source)
+      : path(std::move(source)), reader(path->string()) {}
+  std::shared_ptr<const std::filesystem::path> path;
+  internal::BinaryReader reader;
+  std::vector<double> coefficients;
+  std::optional<std::uint32_t> record;
+  internal::InterpolationInfo basis{};
+  internal::InterpolationTime time{};
+
+  void interpolate(const Metadata &m, std::size_t row, int orders, std::span<double> out) {
+    const auto [offset, terms, intervals] = m.ipt[row];
+    const auto dimension = internal::Dimension(static_cast<int>(row));
+    internal::Interp(basis, std::span(coefficients).subspan(offset - 1), time, terms, dimension,
+                     intervals, orders, out);
+  }
+
+  // Scale each native series before differencing, preserving the arithmetic of
+  // the published DE reference comparisons.
+  Series body(const Metadata &m, std::size_t row, int orders) {
+    Series values{};
+    interpolate(m, row, orders, values);
+    const double scale = 1. / m.au_km;
+    for (int i = 0; i < 3 * orders; ++i)
+      values[i] *= scale;
+    return values;
+  }
+
+  Series relative(const Metadata &m, Body target, Body center, DerivativeOrder order,
+                  Series *geocentric_moon = nullptr) {
+    const int orders = std::to_underlying(order) + 1;
+    if (earth_moon(target, center)) {
+      auto lunar = body(m, lunar_index, orders);
+      if (target == Earth)
+        for (int i = 0; i < 3 * orders; ++i)
+          lunar[i] = -lunar[i];
+      return lunar;
+    }
+
+    // A single EMB and lunar interpolation suffices for every Earth or Moon pair.
+    const bool use_earth = target == Earth || target == Moon || center == Earth || center == Moon;
+    Series lunar{}, emb{};
+    if (use_earth) {
+      // EMB and Sun share a subinterval grid on DE440. Keep them adjacent
+      // so the solar interpolation can reuse the EMB polynomial basis.
+      lunar = body(m, lunar_index, orders);
+      emb = body(m, emb_index, orders);
+      if (geocentric_moon)
+        *geocentric_moon = lunar;
+    }
+    const auto barycentric = [&](Body id) -> Series {
+      if (id == SolarSystemBarycenter)
+        return {};
+      if (id == EarthMoonBarycenter && use_earth)
+        return emb;
+      if (id != Earth && id != Moon)
+        return body(m, series_index(id), orders);
+      Series state{};
+      for (int i = 0; i < 3 * orders; ++i) {
+        const double earth = emb[i] - lunar[i] / (1. + m.emrat);
+        state[i] = id == Earth ? earth : lunar[i] + earth;
+      }
+      return state;
+    };
+    auto result = barycentric(target);
+    const auto origin = barycentric(center);
+    for (int i = 0; i < 3 * orders; ++i)
+      result[i] -= origin[i];
+    return result;
+  }
+};
 
 Workspace::Workspace() = default;
 Workspace::~Workspace() = default;
 
-struct Workspace::InterpCache {
-  explicit InterpCache(const std::string& path) : reader(path) {}
+Ephemeris::Ephemeris(std::filesystem::path path, Metadata metadata,
+                     std::vector<std::array<char, 6>> names, std::vector<double> values)
+    : path_(std::make_shared<const std::filesystem::path>(std::move(path))),
+      metadata_(std::move(metadata)), names_(std::move(names)), values_(std::move(values)) {}
 
-  BinaryReader reader;
-  InterpolationInfo interp{};
-};
-
-Ephemeris::Ephemeris(std::string path, Metadata metadata,
-                     std::vector<std::array<char, 6>> names,
-                     std::vector<double> values)
-    : path_(std::move(path)),
-      metadata_(std::move(metadata)),
-      constant_names_(std::move(names)),
-      constant_values_(std::move(values)) {}
-
-Result<std::shared_ptr<Ephemeris>> Ephemeris::Open(const std::string& path) {
-  auto parsed = internal::ParseEphemerisFile(path);
-  if (!parsed.has_value()) {
-    return parsed.error();
-  }
-  return std::shared_ptr<Ephemeris>(new Ephemeris(path,
-                                                  parsed.value().metadata,
-                                                  std::move(parsed.value().names),
-                                                  std::move(parsed.value().values)));
+Result<std::shared_ptr<const Ephemeris>> Ephemeris::open(const std::filesystem::path &file) {
+  std::error_code ec;
+  auto path = std::filesystem::canonical(file, ec);
+  if (ec)
+    return std::unexpected(
+        Status{ErrorCode::kIo, "Cannot resolve ephemeris path: " + file.string()});
+  auto parsed = internal::ParseEphemerisFile(path.string());
+  if (!parsed)
+    return std::unexpected(std::move(parsed.error()));
+  return std::shared_ptr<const Ephemeris>(
+      new Ephemeris(std::move(path), std::move(parsed->metadata), std::move(parsed->names),
+                    std::move(parsed->values)));
 }
 
-Result<int> Ephemeris::State(double jed_tdb, const std::array<int, 14>& list,
-                             std::array<std::array<double, 6>, 13>& pv,
-                             std::array<double, 4>& nut, const bool barycentric,
-                             Workspace& workspace) const {
-  if (jed_tdb < metadata_.ephem_start || jed_tdb > metadata_.ephem_end) {
-    return Status{ErrorCode::kOutOfRange, "Epoch outside ephemeris range"};
-  }
-
-  if (!workspace.interp_cache) {
-    workspace.interp_cache = std::make_unique<Workspace::InterpCache>(path_);
-  }
-  if (!workspace.interp_cache->reader.IsOpen()) {
-    return Status{ErrorCode::kIo, "Unable to open ephemeris file for workspace"};
-  }
-
-  if (!workspace.initialized) {
-    workspace.cache.assign(metadata_.ncoeff, 0.0);
-    workspace.curr_cache_loc = 0xFFFFFFFFu;
-    workspace.pvsun.fill(0.0);
-    workspace.pvsun_t = -1e80;
-    workspace.initialized = true;
-  }
-
-  const double block_loc = (jed_tdb - metadata_.ephem_start) / metadata_.ephem_step;
-  std::uint32_t nr = static_cast<std::uint32_t>(block_loc);
-  std::array<double, 2> t{};
-  t[0] = block_loc - static_cast<double>(nr);
-  if (t[0] == 0.0 && nr > 0) {
-    t[0] = 1.0;
-    --nr;
-  }
-  t[1] = metadata_.ephem_step;
-
-  if (nr != workspace.curr_cache_loc) {
-    workspace.curr_cache_loc = nr;
-    const std::uint64_t read_off = static_cast<std::uint64_t>(nr + 2u) * metadata_.recsize;
-    if (!workspace.interp_cache->reader.ReadDoubles(read_off, workspace.cache.data(), workspace.cache.size(),
-                                                    metadata_.swap_bytes)) {
-      return Status{ErrorCode::kIo, "Failed to read ephemeris record"};
-    }
-  }
-
-  const bool recompute_pvsun = (workspace.pvsun_t != jed_tdb);
-  workspace.pvsun_t = jed_tdb;
-
-  const double aufac = 1.0 / metadata_.au_km;
-
-  for (unsigned n_intervals = 1; n_intervals <= 8; n_intervals *= 2) {
-    for (int i = 0; i < 15; ++i) {
-      unsigned quantities = 0;
-      const std::uint32_t* iptr = nullptr;
-
-      if (i == 14) {
-        quantities = recompute_pvsun ? 3u : 0u;
-        iptr = &metadata_.ipt[10][0];
-      } else {
-        quantities = static_cast<unsigned>(list[static_cast<std::size_t>(i)]);
-        iptr = &metadata_.ipt[(i < 10) ? i : i + 1][0];
-      }
-
-      if (quantities == 0 || iptr[2] != n_intervals) {
-        continue;
-      }
-      if (iptr[0] == 0 || iptr[1] == 0) {
-        continue;
-      }
-      const std::size_t coeff_off = static_cast<std::size_t>(iptr[0] - 1u);
-      if (coeff_off >= workspace.cache.size()) {
-        return Status{ErrorCode::kCorruptFile, "Coefficient offset out of range"};
-      }
-
-      double* dest = nullptr;
-      if (i < 10) {
-        dest = pv[static_cast<std::size_t>(i)].data();
-      } else if (i == 14) {
-        dest = workspace.pvsun.data();
-      } else {
-        dest = nut.data();
-      }
-
-      internal::Interp(workspace.interp_cache->interp,
-                       workspace.cache.data() + coeff_off,
-                       t,
-                       iptr[1],
-                       static_cast<std::size_t>(internal::Dimension(i + 1)),
-                       n_intervals,
-                       static_cast<int>(quantities),
-                       dest);
-
-      if (i < 10 || i == 14) {
-        for (unsigned j = 0; j < quantities * 3u; ++j) {
-          dest[j] *= aufac;
-        }
-      }
-    }
-  }
-
-  if (!barycentric) {
-    for (int i = 0; i < 9; ++i) {
-      for (int j = 0; j < list[static_cast<std::size_t>(i)] * 3; ++j) {
-        pv[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] -=
-            workspace.pvsun[static_cast<std::size_t>(j)];
-      }
-    }
-  }
-
-  return 0;
+bool Ephemeris::supports(Body target, Body center) const noexcept {
+  if (!valid(target) || !valid(center))
+    return false;
+  if (target == center)
+    return true;
+  if (earth_moon(target, center))
+    return metadata_.ipt[lunar_index][1] != 0;
+  const auto present = [&](Body body) {
+    if (body == SolarSystemBarycenter)
+      return true;
+    if (body == Earth || body == Moon)
+      return metadata_.ipt[emb_index][1] != 0 && metadata_.ipt[lunar_index][1] != 0;
+    return metadata_.ipt[series_index(body)][1] != 0;
+  };
+  return present(target) && present(center);
 }
 
-Result<State6> Ephemeris::Pleph(const double jed_tdb, const Body target, const Body center,
-                                const bool want_velocity, Workspace& workspace) const {
-  State6 out{};
+Result<Workspace::Storage *> Ephemeris::prepare(TdbEpoch epoch, Workspace &workspace) const {
+  auto when = locate(epoch, metadata_);
+  if (!when)
+    return std::unexpected(std::move(when.error()));
+  auto &storage = workspace.storage_;
+  if (!storage || storage->path != path_) {
+    auto next = std::make_unique<Workspace::Storage>(path_);
+    if (!next->reader.IsOpen())
+      return std::unexpected(Status{ErrorCode::kIo, "Cannot open workspace reader"});
+    next->coefficients.resize(metadata_.ncoeff);
+    storage = std::move(next);
+  }
+  if (storage->record != when->index) {
+    auto read =
+        internal::ReadRecord(storage->reader, metadata_, when->index, storage->coefficients);
+    if (!read) {
+      storage.reset();
+      return std::unexpected(std::move(read.error()));
+    }
+    storage->record = when->index;
+  }
+  storage->time = {when->fraction, metadata_.ephem_step, when->residual};
+  return storage.get();
+}
+
+Result<AstronomicalState> Ephemeris::state_au(TdbEpoch epoch, Body target, Body center,
+                                              DerivativeOrder order, Workspace &workspace) const {
+  if (!valid(order) || !valid(target) || !valid(center))
+    return invalid("Invalid body or derivative order");
   if (target == center) {
-    return out;
+    if (auto time = locate(epoch, metadata_); !time)
+      return std::unexpected(std::move(time.error()));
+    return AstronomicalState{};
   }
-
-  const int ntarg = static_cast<int>(target);
-  const int ncent = static_cast<int>(center);
-  const int list_val = want_velocity ? 2 : 1;
-
-  if ((ntarg > 13 || ntarg < 1) && (ntarg < 14 || ntarg > 17)) {
-    return Status{ErrorCode::kInvalidArgument, "Invalid target index"};
-  }
-  if (ncent > 13 || ncent < 0) {
-    return Status{ErrorCode::kInvalidArgument, "Invalid center index"};
-  }
-
-  std::array<int, 14> list{};
-  std::array<std::array<double, 6>, 13> pv{};
-  std::array<double, 4> nut{};
-
-  for (int i = 0; i < 4; ++i) {
-    if (ntarg == i + 14) {
-      if (metadata_.ipt[i + 11][1] == 0) {
-        return Status{ErrorCode::kUnsupported, "Requested quantity is not present"};
-      }
-      list[static_cast<std::size_t>(i + 10)] = list_val;
-      auto state_result = State(jed_tdb, list, pv, nut, false, workspace);
-      if (!state_result.has_value()) {
-        return state_result.error();
-      }
-      if (ntarg == 14) {
-        out.pv[0] = nut[0];
-        out.pv[1] = nut[1];
-        out.pv[2] = want_velocity ? nut[2] : 0.0;
-        out.pv[3] = want_velocity ? nut[3] : 0.0;
-      } else {
-        for (int k = 0; k < (want_velocity ? 6 : 3); ++k) {
-          out.pv[static_cast<std::size_t>(k)] = nut[static_cast<std::size_t>(k)];
-        }
-      }
-      return out;
-    }
-  }
-
-  if (ntarg > 13 || ncent > 13 || ntarg < 1 || ncent < 1) {
-    return Status{ErrorCode::kInvalidArgument, "Invalid body index"};
-  }
-
-  for (int i = 0; i < 2; ++i) {
-    const unsigned k = static_cast<unsigned>((i ? ncent : ntarg) - 1);
-    if (k <= 9u) {
-      list[k] = list_val;
-    }
-    if (k == 9u) {
-      list[2] = list_val;
-    }
-    if (k == 2u) {
-      list[9] = list_val;
-    }
-    if (k == 12u) {
-      list[2] = list_val;
-    }
-  }
-
-  auto state_result = State(jed_tdb, list, pv, nut, true, workspace);
-  if (!state_result.has_value()) {
-    return state_result.error();
-  }
-
-  if (ntarg == 11 || ncent == 11) {
-    for (int i = 0; i < 6; ++i) {
-      pv[10][static_cast<std::size_t>(i)] = workspace.pvsun[static_cast<std::size_t>(i)];
-    }
-  }
-
-  if (ntarg == 12 || ncent == 12) {
-    pv[11].fill(0.0);
-  }
-
-  if (ntarg == 13 || ncent == 13) {
-    pv[12] = pv[2];
-  }
-
-  if ((ntarg * ncent) == 30 && (ntarg + ncent) == 13) {
-    pv[2].fill(0.0);
-  } else {
-    if (list[2] != 0) {
-      for (int i = 0; i < list[2] * 3; ++i) {
-        pv[2][static_cast<std::size_t>(i)] -= pv[9][static_cast<std::size_t>(i)] / (1.0 + metadata_.emrat);
-      }
-    }
-    if (list[9] != 0) {
-      for (int i = 0; i < list[9] * 3; ++i) {
-        pv[9][static_cast<std::size_t>(i)] += pv[2][static_cast<std::size_t>(i)];
-      }
-    }
-  }
-
-  for (int i = 0; i < list_val * 3; ++i) {
-    out.pv[static_cast<std::size_t>(i)] =
-        pv[static_cast<std::size_t>(ntarg - 1)][static_cast<std::size_t>(i)] -
-        pv[static_cast<std::size_t>(ncent - 1)][static_cast<std::size_t>(i)];
-  }
-
-  return out;
+  if (!supports(target, center))
+    return std::unexpected(Status{ErrorCode::kUnsupported, "Requested body absent from kernel"});
+  auto storage = prepare(epoch, workspace);
+  if (!storage)
+    return std::unexpected(std::move(storage.error()));
+  const auto values = (*storage)->relative(metadata_, target, center, order);
+  if (!finite(values))
+    return overflow();
+  return unpack(values);
 }
 
-Result<State6Si> Ephemeris::PlephSi(const double jed_tdb, const Body target, const Body center,
-                                    const bool want_velocity, Workspace& workspace) const {
-  const auto state_au = Pleph(jed_tdb, target, center, want_velocity, workspace);
-  if (!state_au.has_value()) {
-    return state_au.error();
-  }
-
-  constexpr double kSecondsPerDay = 86400.0;
-  const double au_m = metadata_.au_km * 1000.0;
-  const double au_per_day_to_m_per_s = au_m / kSecondsPerDay;
-
-  State6Si out{};
-  out.pv[0] = state_au.value().pv[0] * au_m;
-  out.pv[1] = state_au.value().pv[1] * au_m;
-  out.pv[2] = state_au.value().pv[2] * au_m;
-  out.pv[3] = state_au.value().pv[3] * au_per_day_to_m_per_s;
-  out.pv[4] = state_au.value().pv[4] * au_per_day_to_m_per_s;
-  out.pv[5] = state_au.value().pv[5] * au_per_day_to_m_per_s;
-  return out;
+Result<CartesianState> Ephemeris::state_si(TdbEpoch epoch, Body target, Body center,
+                                           DerivativeOrder order, Workspace &workspace) const {
+  auto state = state_au(epoch, target, center, order, workspace);
+  if (!state)
+    return std::unexpected(std::move(state.error()));
+  const auto result = to_si(*state, metadata_.au_km, order);
+  if (!finite(result))
+    return overflow();
+  return result;
 }
 
-}  // namespace jpl::eph
+Result<EarthEphemeris> Ephemeris::earth_ephemeris(TdbEpoch epoch, DerivativeOrder order,
+                                                  Workspace &workspace) const {
+  if (!valid(order))
+    return invalid("Invalid derivative order");
+  if (!supports(Sun, Earth))
+    return std::unexpected(Status{ErrorCode::kUnsupported, "Missing solar, lunar or EMB series"});
+  auto storage = prepare(epoch, workspace);
+  if (!storage)
+    return std::unexpected(std::move(storage.error()));
+  Series lunar{};
+  const auto solar = (*storage)->relative(metadata_, Sun, Earth, order, &lunar);
+  const EarthEphemeris result{to_si(unpack(solar), metadata_.au_km, order),
+                              to_si(unpack(lunar), metadata_.au_km, order)};
+  if (!finite(result.sun) || !finite(result.moon))
+    return overflow();
+  return result;
+}
+
+Result<void> Ephemeris::state_si_batch(std::span<const TdbEpoch> epochs, Body target, Body center,
+                                       DerivativeOrder order, std::span<CartesianState> output,
+                                       Workspace &workspace) const {
+  return batch(epochs, output,
+               [&](TdbEpoch t) { return state_si(t, target, center, order, workspace); });
+}
+
+Result<void> Ephemeris::earth_ephemeris_batch(std::span<const TdbEpoch> epochs,
+                                              DerivativeOrder order,
+                                              std::span<EarthEphemeris> output,
+                                              Workspace &workspace) const {
+  return batch(epochs, output, [&](TdbEpoch t) { return earth_ephemeris(t, order, workspace); });
+}
+
+Result<std::array<double, 6>> Ephemeris::auxiliary(TdbEpoch epoch, std::size_t row,
+                                                   Workspace &workspace) const {
+  if (!metadata_.ipt[row][1])
+    return std::unexpected(Status{ErrorCode::kUnsupported, "Auxiliary series absent from kernel"});
+  auto storage = prepare(epoch, workspace);
+  if (!storage)
+    return std::unexpected(std::move(storage.error()));
+  std::array<double, 6> values{};
+  (*storage)->interpolate(metadata_, row, 2, values);
+  if (!finite(values))
+    return overflow();
+  return values;
+}
+
+Result<AngularState<2>> Ephemeris::nutations(TdbEpoch epoch, Workspace &workspace) const {
+  auto v = auxiliary(epoch, 11, workspace);
+  if (!v)
+    return std::unexpected(std::move(v.error()));
+  return AngularState<2>{{(*v)[0], (*v)[1]}, {(*v)[2], (*v)[3]}};
+}
+Result<AngularState<3>> Ephemeris::librations(TdbEpoch epoch, Workspace &workspace) const {
+  auto v = auxiliary(epoch, 12, workspace);
+  if (!v)
+    return std::unexpected(std::move(v.error()));
+  return AngularState<3>{{(*v)[0], (*v)[1], (*v)[2]}, {(*v)[3], (*v)[4], (*v)[5]}};
+}
+Result<MantleRotation> Ephemeris::mantle_rotation(TdbEpoch epoch, Workspace &workspace) const {
+  auto v = auxiliary(epoch, 13, workspace);
+  if (!v)
+    return std::unexpected(std::move(v.error()));
+  return MantleRotation{{(*v)[0], (*v)[1], (*v)[2]}, {(*v)[3], (*v)[4], (*v)[5]}};
+}
+Result<TimeOffset> Ephemeris::tt_minus_tdb(TdbEpoch epoch, Workspace &workspace) const {
+  auto v = auxiliary(epoch, 14, workspace);
+  if (!v)
+    return std::unexpected(std::move(v.error()));
+  return TimeOffset{(*v)[0], (*v)[1]};
+}
+} // namespace jpl::eph

@@ -1,0 +1,75 @@
+## @file tests.cmake
+# @brief Register offline, installed, embedded and optional JPL reference checks.
+# @author Watson
+# SPDX-License-Identifier: GPL-3.0-or-later
+enable_testing()
+find_package(Threads REQUIRED)
+foreach(test IN ITEMS batch chebyshev core format)
+  jpl_eph_program(jpl_eph_${test}_test tests/${test}_test.cpp)
+  add_test(NAME jpl_eph_${test} COMMAND jpl_eph_${test}_test)
+endforeach()
+target_link_libraries(jpl_eph_core_test PRIVATE Threads::Threads)
+target_include_directories(jpl_eph_chebyshev_test PRIVATE src)
+target_include_directories(jpl_eph_format_test PRIVATE src)
+
+if(JPL_EPH_BUILD_TOOLS)
+  set(cli_work "${CMAKE_CURRENT_BINARY_DIR}/cli-test")
+  add_test(NAME jpl_eph_cli COMMAND "${CMAKE_COMMAND}"
+    "-Dtool_dir=$<TARGET_FILE_DIR:jpl_eph_state>" "-Dwork=${cli_work}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_test.cmake")
+  if(TARGET jpl_eph_benchmark)
+    add_test(NAME jpl_eph_benchmark_smoke COMMAND jpl_eph_benchmark "${cli_work}/kernel.440" 1)
+    set_tests_properties(jpl_eph_cli PROPERTIES FIXTURES_SETUP jpl_eph_cli_kernel)
+    set_tests_properties(jpl_eph_benchmark_smoke PROPERTIES FIXTURES_REQUIRED jpl_eph_cli_kernel)
+  endif()
+endif()
+
+# The package checks use independent, uninstrumented client projects.
+if(PROJECT_IS_TOP_LEVEL AND NOT JPL_EPH_SANITIZER)
+  configure_file(tests/package_consumer.cmake package_consumer.cmake @ONLY)
+  foreach(mode IN ITEMS installed embedded)
+    if(mode STREQUAL "installed" AND NOT JPL_EPH_INSTALL)
+      continue()
+    endif()
+    add_test(NAME jpl_eph_${mode} COMMAND "${CMAKE_COMMAND}"
+      "-Dmode=${mode}" "-Dconfig=$<CONFIG>" -P "${CMAKE_CURRENT_BINARY_DIR}/package_consumer.cmake")
+  endforeach()
+endif()
+
+jpl_eph_program(jpl_eph_integration_real_data_test tests/integration_real_data_test.cpp)
+set(JPL_EPH_TEST_EPH "" CACHE FILEPATH "Binary DE ephemeris for reference tests")
+set(JPL_EPH_TESTPO "" CACHE FILEPATH "Matching JPL testpo verification file")
+foreach(var IN ITEMS JPL_EPH_TEST_EPH JPL_EPH_TESTPO)
+  if(NOT ${var})
+    set(${var} "$ENV{${var}}")
+  endif()
+  if(${var})
+    cmake_path(ABSOLUTE_PATH ${var} NORMALIZE)
+  endif()
+endforeach()
+if(JPL_EPH_VERIFY_DE440 OR JPL_EPH_REQUIRE_DATA OR (JPL_EPH_TEST_EPH AND JPL_EPH_TESTPO))
+  foreach(var IN ITEMS JPL_EPH_TEST_EPH JPL_EPH_TESTPO)
+    if(NOT EXISTS "${${var}}" OR IS_DIRECTORY "${${var}}")
+      message(FATAL_ERROR "Set ${var} to a readable file for JPL reference tests")
+    endif()
+  endforeach()
+  if(JPL_EPH_VERIFY_DE440)
+    add_test(NAME jpl_eph_reference COMMAND "${CMAKE_COMMAND}"
+      "-Ddriver=$<TARGET_FILE:jpl_eph_integration_real_data_test>"
+      -P "${CMAKE_CURRENT_LIST_DIR}/verify_de440.cmake")
+  else()
+    add_test(NAME jpl_eph_reference COMMAND jpl_eph_integration_real_data_test)
+  endif()
+  set_tests_properties(jpl_eph_reference PROPERTIES LABELS reference ENVIRONMENT
+    "JPL_EPH_TEST_EPH=${JPL_EPH_TEST_EPH};JPL_EPH_TESTPO=${JPL_EPH_TESTPO}")
+  if(TARGET jpl_eph_example)
+    add_test(NAME jpl_eph_earth_moon COMMAND jpl_eph_example "${JPL_EPH_TEST_EPH}")
+    set_tests_properties(jpl_eph_earth_moon PROPERTIES LABELS reference)
+  endif()
+  if(TARGET jpl_eph_benchmark)
+    add_test(NAME jpl_eph_benchmark_reference COMMAND jpl_eph_benchmark "${JPL_EPH_TEST_EPH}" 1)
+    set_tests_properties(jpl_eph_benchmark_reference PROPERTIES LABELS reference)
+  endif()
+else()
+  message(STATUS "JPL reference tests disabled. Provide JPL_EPH_TEST_EPH and JPL_EPH_TESTPO to enable them.")
+endif()

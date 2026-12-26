@@ -1,0 +1,20 @@
+## @file .clang-tidy
+# @brief Flag lifetime, arithmetic, memory and performance defects in C++ code.
+# @author Watson
+Checks: >
+  -*,
+  clang-analyzer-core.*,
+  clang-analyzer-cplusplus.*,
+  clang-analyzer-deadcode.*,
+  bugprone-dangling-handle,
+  bugprone-integer-division,
+  bugprone-misplaced-widening-cast,
+  bugprone-sizeof-expression,
+  bugprone-suspicious-memset-usage,
+  bugprone-use-after-move,
+  performance-for-range-copy,
+  performance-move-const-arg,
+  performance-unnecessary-copy-initialization
+WarningsAsErrors: '*'
+HeaderFilterRegex: '(^|/)(include/jpl_eph|src|apps|tests)/'
+FormatStyle: file

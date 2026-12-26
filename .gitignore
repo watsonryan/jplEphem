@@ -1,4 +1,6 @@
-# Author: waston
+## @file .gitignore
+# @brief Exclude build products and local ephemeris files.
+# @author Watson
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Build artifacts
 build/
@@ -21,3 +23,6 @@ Testing/
 
 # OS
 .DS_Store
+
+# Externally supplied DE kernels, ASCII records and testpo files
+/testdata/

@@ -1,172 +1,267 @@
-// Author: waston
+/**
+ * @file jpl_eph.hpp
+ * @brief Read JPL DE kernels and evaluate relative states at TDB epochs.
+ * @author Watson
+ */
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Modern C++20 API declarations.
-
 #pragma once
 
 #include <array>
 #include <cstdint>
+#include <expected>
+#include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
-#include <string_view>
-#include <variant>
 #include <vector>
 
+/// @brief Binary ephemeris readers and caller-owned interpolation workspaces.
 namespace jpl::eph {
 
-/** Error category returned by library operations. */
+/// @brief Failure categories shared by the loader and state queries.
 enum class ErrorCode {
-  kOk = 0,
-  kInvalidArgument,
-  kIo,
-  kCorruptFile,
-  kOutOfRange,
-  kUnsupported
+  kInvalidArgument, ///< Invalid body, epoch or request.
+  kIo,              ///< File open or read failed.
+  kCorruptFile,     ///< Inconsistent metadata or record contents.
+  kOutOfRange,      ///< Epoch outside the kernel.
+  kUnsupported      ///< Requested series absent or unsupported.
 };
 
-/** Structured status payload for failed operations. */
+/// @brief Diagnostic attached to a failed operation.
 struct Status {
-  ErrorCode code{ErrorCode::kOk};
-  std::string message{};
+  ErrorCode code{ErrorCode::kInvalidArgument}; ///< Machine-readable failure.
+  std::string message{};                       ///< Human-readable detail.
 };
 
-/** Tagged result container for value-or-error outcomes. */
-template <typename T>
-class Result {
- public:
-  /** Constructs a successful result from an lvalue. */
-  Result(const T& value) : storage_(value) {}
-  /** Constructs a successful result from an rvalue. */
-  Result(T&& value) : storage_(std::move(value)) {}
-  /** Constructs a failed result from an lvalue status. */
-  Result(const Status& error) : storage_(error) {}
-  /** Constructs a failed result from an rvalue status. */
-  Result(Status&& error) : storage_(std::move(error)) {}
+/// @brief A value on success or a diagnostic on failure.
+template <typename T> using Result = std::expected<T, Status>;
 
-  /** Returns true when result contains a value. */
-  [[nodiscard]] bool has_value() const { return std::holds_alternative<T>(storage_); }
-  /** Boolean conversion helper for success checks. */
-  [[nodiscard]] explicit operator bool() const { return has_value(); }
-  /** Returns immutable successful value. */
-  [[nodiscard]] const T& value() const { return std::get<T>(storage_); }
-  /** Returns mutable successful value. */
-  [[nodiscard]] T& value() { return std::get<T>(storage_); }
-  /** Returns failure status. */
-  [[nodiscard]] const Status& error() const { return std::get<Status>(storage_); }
-
- private:
-  std::variant<T, Status> storage_;
-};
-
-/** Body identifiers matching legacy JPL numbering. */
+/// @brief Cartesian bodies with their JPL numerical identifiers.
 enum class Body : int {
-  Mercury = 1,
-  Venus = 2,
-  Earth = 3,
-  Mars = 4,
-  Jupiter = 5,
-  Saturn = 6,
-  Uranus = 7,
-  Neptune = 8,
-  Pluto = 9,
-  Moon = 10,
-  Sun = 11,
-  SolarSystemBarycenter = 12,
-  EarthMoonBarycenter = 13,
-  Nutations = 14,
-  Librations = 15,
-  LunarMantleOmegas = 16,
-  TtMinusTdb = 17
+  Mercury = 1,                ///< Mercury.
+  Venus = 2,                  ///< Venus.
+  Earth = 3,                  ///< Earth's center.
+  Mars = 4,                   ///< Mars system.
+  Jupiter = 5,                ///< Jupiter system.
+  Saturn = 6,                 ///< Saturn system.
+  Uranus = 7,                 ///< Uranus system.
+  Neptune = 8,                ///< Neptune system.
+  Pluto = 9,                  ///< Pluto system.
+  Moon = 10,                  ///< Moon.
+  Sun = 11,                   ///< Sun.
+  SolarSystemBarycenter = 12, ///< Solar system barycenter.
+  EarthMoonBarycenter = 13,   ///< Earth-Moon barycenter.
 };
 
-/** Position/velocity state vector in AU and AU/day. */
-struct State6 {
-  std::array<double, 6> pv{};
+/// @brief Two-part TDB Julian date. Keep small time increments in offset_days.
+struct TdbEpoch {
+  double jd{};          ///< Reference Julian date, TDB.
+  double offset_days{}; ///< Signed offset from jd in days.
 };
 
-/** Position/velocity state vector in meters and meters per second. */
-struct State6Si {
-  std::array<double, 6> pv{};
+/// @brief Highest requested time derivative. Unrequested fields are zero.
+enum class DerivativeOrder {
+  position,    ///< Position only.
+  velocity,    ///< Include velocity.
+  acceleration ///< Include velocity and acceleration.
 };
 
-/** Parsed ephemeris metadata from binary header and layout. */
+/// @brief Three Cartesian components in the kernel axes.
+using Vector3 = std::array<double, 3>;
+
+/// @brief Target minus center in SI units.
+struct CartesianState {
+  Vector3 position_m{};        ///< Position in meters.
+  Vector3 velocity_mps{};      ///< Velocity in meters per second.
+  Vector3 acceleration_mps2{}; ///< Acceleration in meters per second squared.
+
+  /// @brief Compare all nine components.
+  /// @return True if every component compares equal.
+  bool operator==(const CartesianState &) const = default;
+};
+
+/// @brief Target minus center in astronomical units and days.
+struct AstronomicalState {
+  Vector3 position_au{};              ///< Position in astronomical units.
+  Vector3 velocity_au_per_day{};      ///< Velocity in AU per day.
+  Vector3 acceleration_au_per_day2{}; ///< Acceleration in AU per day squared.
+};
+
+/// @brief Simultaneous geocentric states in the kernel axes.
+struct EarthEphemeris {
+  CartesianState sun;  ///< Sun relative to Earth.
+  CartesianState moon; ///< Moon relative to Earth.
+};
+
+/// @brief Angular coordinates and rates in kernel order.
+/// @tparam N Number of angles.
+template <std::size_t N> struct AngularState {
+  std::array<double, N> angles_rad{};        ///< Angles in radians.
+  std::array<double, N> rates_rad_per_day{}; ///< Time derivatives in radians per day.
+};
+
+/// @brief Lunar mantle angular velocity and acceleration.
+struct MantleRotation {
+  Vector3 angular_velocity_rad_per_day{};      ///< Angular velocity in radians per day.
+  Vector3 angular_acceleration_rad_per_day2{}; ///< Angular acceleration in radians per day squared.
+};
+
+/// @brief Terrestrial time minus barycentric dynamical time.
+struct TimeOffset {
+  double seconds{};         ///< TT minus TDB in seconds.
+  double seconds_per_day{}; ///< Rate of change in seconds per TDB day.
+};
+
+/// @brief Header and record layout of a binary ephemeris.
 struct Metadata {
-  double ephem_start{0.0};
-  double ephem_end{0.0};
-  double ephem_step{0.0};
-  std::uint32_t ncon{0};
-  double au_km{0.0};
-  double emrat{0.0};
+  double ephem_start{}; ///< First TDB Julian date, inclusive.
+  double ephem_end{};   ///< Last TDB Julian date, inclusive.
+  double ephem_step{};  ///< Days per record.
+  std::uint32_t ncon{}; ///< Number of constants.
+  double au_km{};       ///< Astronomical unit in kilometers.
+  double emrat{};       ///< Earth-to-Moon mass ratio.
+  /// @brief One-based offset, terms per component and subintervals per record.
   std::uint32_t ipt[15][3]{};
-  std::uint32_t ephemeris_version{0};
-  std::uint32_t kernel_size{0};
-  std::uint32_t recsize{0};
-  std::uint32_t ncoeff{0};
-  bool swap_bytes{false};
-  std::string name{};
+  std::uint32_t ephemeris_version{}; ///< Ephemeris version number.
+  std::uint32_t kernel_size{};       ///< 32-bit words per record.
+  std::uint32_t recsize{};           ///< Bytes per record.
+  std::uint32_t ncoeff{};            ///< Doubles per record, including time bounds.
+  bool swap_bytes{};                 ///< True if the file and host have different byte orders.
+  std::string name{};                ///< Ephemeris label.
 };
 
-class Workspace;
-
-/** Immutable ephemeris model with thread-local evaluation via Workspace. */
-class Ephemeris {
- public:
-  /** Opens and parses a binary JPL/INPOP ephemeris file. */
-  static Result<std::shared_ptr<Ephemeris>> Open(const std::string& path);
-
-  /** Computes target-center state vector at epoch. */
-  Result<State6> Pleph(double jed_tdb, Body target, Body center,
-                       bool want_velocity, Workspace& workspace) const;
-  /** Computes target-center state vector at epoch in SI units (m, m/s). */
-  Result<State6Si> PlephSi(double jed_tdb, Body target, Body center,
-                           bool want_velocity, Workspace& workspace) const;
-
-  /** Computes list-based state quantities equivalent to legacy jpl_state. */
-  Result<int> State(double jed_tdb, const std::array<int, 14>& list,
-                    std::array<std::array<double, 6>, 13>& pv,
-                    std::array<double, 4>& nut, bool barycentric,
-                    Workspace& workspace) const;
-
-  /** Returns source file path used to open this model. */
-  [[nodiscard]] const std::string& Path() const noexcept { return path_; }
-  /** Returns immutable metadata snapshot. */
-  [[nodiscard]] const Metadata& GetMetadata() const noexcept { return metadata_; }
-  /** Returns loaded constant values. */
-  [[nodiscard]] const std::vector<double>& ConstantValues() const noexcept { return constant_values_; }
-  /** Returns loaded constant names (6-char legacy tokens). */
-  [[nodiscard]] const std::vector<std::array<char, 6>>& ConstantNames() const noexcept { return constant_names_; }
-
- private:
-  Ephemeris(std::string path, Metadata metadata,
-            std::vector<std::array<char, 6>> names,
-            std::vector<double> values);
-
-  std::string path_;
-  Metadata metadata_;
-  std::vector<std::array<char, 6>> constant_names_;
-  std::vector<double> constant_values_;
-};
-
-/** Mutable per-caller workspace that caches records and interpolation state. */
-class Workspace {
- public:
-  /** Constructs an empty workspace. */
+/// @brief Caller-owned, reusable record and interpolation storage.
+/// @details Use one workspace per concurrent caller. Switching models resets its reader.
+class Workspace final {
+public:
+  /// @brief Start with no open reader.
   Workspace();
-  /** Destroys workspace and owned caches. */
+  /// @brief Release the reader and cached record.
   ~Workspace();
-  /** Returns cached solar-system-barycentric sun state. */
-  [[nodiscard]] const std::array<double, 9>& PvSun() const noexcept { return pvsun; }
-  [[nodiscard]] const std::vector<double>& Cache() const noexcept { return cache; }
 
- private:
+private:
   friend class Ephemeris;
-  std::vector<double> cache{};
-  std::uint32_t curr_cache_loc{0xFFFFFFFFu};
-  std::array<double, 9> pvsun{};
-  double pvsun_t{-1e80};
-  bool initialized{false};
-  struct InterpCache;
-  std::unique_ptr<InterpCache> interp_cache;
+  struct Storage;
+  std::unique_ptr<Storage> storage_;
 };
 
-}  // namespace jpl::eph
+/// @brief A read-only ephemeris shared across independent workspaces.
+class Ephemeris final {
+public:
+  /// @brief Load metadata and constants once. Keep the file unchanged during use.
+  /// @param file Binary JPL DE file.
+  /// @return An immutable model or a file diagnostic.
+  [[nodiscard]] static Result<std::shared_ptr<const Ephemeris>>
+  open(const std::filesystem::path &file);
+
+  /// @brief Check the header for the series needed by a relative state.
+  /// @param target Body whose state is requested.
+  /// @param center Reference body.
+  /// @return True for valid bodies with the required series. Records are checked on access.
+  [[nodiscard]] bool supports(Body target, Body center) const noexcept;
+
+  /// @brief Evaluate a relative Cartesian state in SI units.
+  /// @param epoch TDB Julian date and signed offset in days.
+  /// @param target Body whose state is requested.
+  /// @param center Origin of the relative state.
+  /// @param order Highest derivative to evaluate.
+  /// @param[in,out] workspace Caller-owned storage.
+  /// @return Target minus center, or a diagnostic.
+  [[nodiscard]] Result<CartesianState> state_si(TdbEpoch epoch, Body target, Body center,
+                                                DerivativeOrder order, Workspace &workspace) const;
+
+  /// @brief Evaluate a relative Cartesian state in AU and days.
+  /// @param epoch TDB Julian date and signed offset in days.
+  /// @param target Body whose state is requested.
+  /// @param center Origin of the relative state.
+  /// @param order Highest derivative to evaluate.
+  /// @param[in,out] workspace Caller-owned storage.
+  /// @return Target minus center, or a diagnostic.
+  [[nodiscard]] Result<AstronomicalState> state_au(TdbEpoch epoch, Body target, Body center,
+                                                   DerivativeOrder order,
+                                                   Workspace &workspace) const;
+
+  /// @brief Evaluate both geocentric states using the lunar series once.
+  /// @param epoch TDB Julian date and signed offset in days.
+  /// @param order Highest derivative for both bodies.
+  /// @param[in,out] workspace Caller-owned storage.
+  /// @return Sun and Moon relative to Earth in SI units, or a diagnostic.
+  [[nodiscard]] Result<EarthEphemeris> earth_ephemeris(TdbEpoch epoch, DerivativeOrder order,
+                                                       Workspace &workspace) const;
+
+  /// @brief Sample one body pair in input order without allocating an output buffer.
+  /// @param epochs TDB dates, in any order.
+  /// @param target Body whose state is requested.
+  /// @param center Origin of the relative states.
+  /// @param order Highest derivative to evaluate.
+  /// @param[out] output One SI state per epoch. A failed query leaves its slot and later slots
+  /// untouched.
+  /// @param[in,out] workspace Caller-owned storage.
+  /// @return Success or the first error with the failing index.
+  [[nodiscard]] Result<void> state_si_batch(std::span<const TdbEpoch> epochs, Body target,
+                                            Body center, DerivativeOrder order,
+                                            std::span<CartesianState> output,
+                                            Workspace &workspace) const;
+
+  /// @brief Sample both geocentric states in input order.
+  /// @param epochs TDB dates, in any order.
+  /// @param order Highest derivative for both bodies.
+  /// @param[out] output One pair per epoch. A failed query leaves its slot and later slots
+  /// untouched.
+  /// @param[in,out] workspace Caller-owned storage.
+  /// @return Success or the first error with the failing index.
+  [[nodiscard]] Result<void> earth_ephemeris_batch(std::span<const TdbEpoch> epochs,
+                                                   DerivativeOrder order,
+                                                   std::span<EarthEphemeris> output,
+                                                   Workspace &workspace) const;
+
+  /// @brief Read the two nutation angles and rates.
+  /// @param epoch TDB epoch.
+  /// @param[in,out] workspace Caller-owned storage.
+  /// @return Nutation series or a diagnostic.
+  [[nodiscard]] Result<AngularState<2>> nutations(TdbEpoch epoch, Workspace &workspace) const;
+  /// @brief Read the three lunar libration angles and rates.
+  /// @param epoch TDB epoch.
+  /// @param[in,out] workspace Caller-owned storage.
+  /// @return Libration series or a diagnostic.
+  [[nodiscard]] Result<AngularState<3>> librations(TdbEpoch epoch, Workspace &workspace) const;
+  /// @brief Evaluate the lunar mantle rotation series.
+  /// @param epoch TDB epoch.
+  /// @param[in,out] workspace Caller-owned storage.
+  /// @return Mantle rotation or a diagnostic.
+  [[nodiscard]] Result<MantleRotation> mantle_rotation(TdbEpoch epoch, Workspace &workspace) const;
+  /// @brief Evaluate the difference between TT and TDB.
+  /// @param epoch TDB epoch.
+  /// @param[in,out] workspace Caller-owned storage.
+  /// @return Time offset and rate or a diagnostic.
+  [[nodiscard]] Result<TimeOffset> tt_minus_tdb(TdbEpoch epoch, Workspace &workspace) const;
+
+  /// @brief Inspect the source location.
+  /// @return Canonical path resolved when the model opened.
+  [[nodiscard]] const std::filesystem::path &path() const noexcept { return *path_; }
+  /// @brief Inspect coverage, constants count and layout.
+  /// @return Header fields in host byte order.
+  [[nodiscard]] const Metadata &metadata() const noexcept { return metadata_; }
+  /// @brief Inspect constant values.
+  /// @return Values in file order.
+  [[nodiscard]] const std::vector<double> &constant_values() const noexcept { return values_; }
+  /// @brief Inspect constant names.
+  /// @return Six-byte names without null termination in file order.
+  [[nodiscard]] const std::vector<std::array<char, 6>> &constant_names() const noexcept {
+    return names_;
+  }
+
+private:
+  Ephemeris(std::filesystem::path path, Metadata metadata, std::vector<std::array<char, 6>> names,
+            std::vector<double> values);
+  Ephemeris(const Ephemeris &) = delete;
+  Ephemeris &operator=(const Ephemeris &) = delete;
+  Result<Workspace::Storage *> prepare(TdbEpoch epoch, Workspace &workspace) const;
+  Result<std::array<double, 6>> auxiliary(TdbEpoch epoch, std::size_t row,
+                                          Workspace &workspace) const;
+  std::shared_ptr<const std::filesystem::path> path_;
+  Metadata metadata_;
+  std::vector<std::array<char, 6>> names_;
+  std::vector<double> values_;
+};
+} // namespace jpl::eph

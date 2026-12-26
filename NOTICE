@@ -1,6 +1,13 @@
-Author: waston
+Author: Watson
 
-This repository is a C++20 rewrite inspired by Bill Gray's jpl_eph project:
+This repository is a C++23 implementation inspired by Bill Gray's jpl_eph project:
 https://github.com/Bill-Gray/jpl_eph
 
 The original project is GPL-licensed. This rewrite remains GPL-3.0-or-later.
+
+The ASCII converter derives from ASC2EPH.C by Piotr A. Dybczynski
+and the subsequent work of Bill J. Gray and Project Pluto.
+Copyright (C) 2011, Project Pluto. See apps/asc2eph_main.cpp.
+
+JPL ephemerides and testpo data are separate inputs. The package
+does not include them. See https://ssd.jpl.nasa.gov/planets/eph_export.html

@@ -1,80 +1,51 @@
-# jpl_eph C++20 Port
+# jplEphem
 
-Modern C++20 implementation of methods to utilize the JPL DE ephemeris data:
-- RAII C++ API (`include/jpl_eph/jpl_eph.hpp`)
-- Legacy-compatible C API (`include/jpl_eph/jpl_eph_c.h`)
-- CMake + presets
-- Optional GTest via CPM
+jplEphem computes relative positions, velocities, and accelerations from
+[JPL Development Ephemerides](https://ssd.jpl.nasa.gov/planets/eph_export.html)
+in C++23. Query a body pair in SI or astronomical units, or get the
+geocentric Sun and Moon together for orbit propagation. Scalar and batch
+queries accept two-part TDB Julian dates.
 
-## Architecture
+The reader accepts direct-access binary DE files. SPICE SPK (`.bsp`) files
+use a different format. The library also reads nutations, lunar librations,
+lunar mantle angular velocities, and TT minus TDB when the file includes them.
 
-```mermaid
-flowchart TD
-  A[CLI Apps] --> B[C API Wrapper\njpl_eph_c.cpp]
-  A --> C[Modern C++ API\njpl_eph.cpp]
-  B --> C
-  C --> D[File Parser\nfile_format.cpp]
-  C --> E[Chebyshev Engine\nchebyshev.cpp]
-  C --> F[Binary Reader\nbinary_reader.cpp]
-  D --> F
-  E --> C
-  G[Integration Tests] --> B
-  G --> C
+## Build and test
+
+Use CMake 3.25 or newer, Ninja, and a C++23 toolchain with `std::expected`.
+The default tests generate their own kernels and run offline.
+
+```sh
+cmake --preset release
+cmake --build --preset release --parallel
+ctest --preset release
 ```
 
-## Build
+The [example](examples/earth_moon.cpp) prints the geocentric Moon state at
+the midpoint of a binary file’s coverage.
 
-```bash
-cmake --preset macos-debug -DJPL_EPH_FETCH_DEPS=ON
-cmake --build --preset macos-debug -j
-ctest --preset macos-debug --output-on-failure
+```sh
+build/release/jpl_eph_example /path/to/linux_p1550p2650.440
 ```
 
-If you need offline builds, disable tests:
+## Use from CMake
 
-```bash
-cmake --preset macos-debug -DJPL_EPH_BUILD_TESTS=OFF
-cmake --build --preset macos-debug -j
+```sh
+cmake --install build/release --prefix "$PWD/build/install"
 ```
 
-## CLI tools
+Point your application’s `CMAKE_PREFIX_PATH` at that installation.
 
-Current binaries:
-- `jpl_eph_info <eph-file>`
-- `dump_eph <eph-file>`
-- `testeph <eph-file> <jed_tdb> <target> <center> <vel:0|1>`
-- `sub_eph <input-eph> <output-eph> <start-year> <end-year>`
-- `merge_de <output-eph> <input1> <input2> [inputN...]`
-- `eph2asc <ephemeris-file> <start-year> <end-year> [output-file]`
-- `asc2eph <template-eph> <ascii-file> <output-eph>`
-- `masses <ephemeris-file>`
-- `make_mu <ephemeris-file> [numbered-mps-file] [mu-template]`
-
-## API docs
-
-See `docs/API.md` for quick usage examples.
-
-## Integration tests with real data
-
-Two integration tests are included and env-gated:
-- `IntegrationRealData.OpenAndEvaluateMidpoint`
-- `IntegrationRealData.TestpoParitySample`
-
-Set env vars before running `ctest`:
-
-```bash
-export JPL_EPH_TEST_EPH=/path/to/jpleph.430
-export JPL_EPH_TESTPO=/path/to/testpo.430
-export JPL_EPH_TESTPO_MAX_CASES=200
+```cmake
+find_package(jpl_eph 0.2 CONFIG REQUIRED)
+target_link_libraries(my_propagator PRIVATE jpl::eph)
 ```
 
-If `JPL_EPH_TEST_EPH` / `JPL_EPH_TESTPO` are unset, these tests are skipped.
+The same target works with `add_subdirectory`. Embedded builds leave tests,
+tools, examples, and installation off by default. Astroforces can discover
+the installed package through `CMAKE_PREFIX_PATH`.
 
-## Implemented parity core
+[API and migration](docs/API.md) · [Tools](docs/TOOLS.md) ·
+[Validation](docs/VALIDATION.md) · [Changelog](CHANGELOG.md)
 
-- Binary header parsing and constants loading
-- Endian swap support
-- DE430+ extended `ipt` pointer handling
-- Core Chebyshev interpolation engine
-- `jpl_state` and `jpl_pleph` behavior through modern and C APIs
-- `make_sub_ephem` extraction support
+[GPL-3.0-or-later](LICENSE) · [Attribution and data](NOTICE)

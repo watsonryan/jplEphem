@@ -1,78 +1,81 @@
-// Author: waston
+/**
+ * @file eph2asc_main.cpp
+ * @brief Write DE coefficient records in JPL ASCII format.
+ * @author Watson
+ */
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Legacy-compatible binary-to-ASCII converter.
+#include "arguments.hpp"
+#include "binary_reader.hpp"
+#include "file_format.hpp"
+#include "jpl_eph/jpl_eph.hpp"
 
-#include <assert.h>
-#include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
 
-#include "jpl_eph/jpl_eph_c.h"
+namespace {
 
-/* The format of doubles in JPL ASCII ephemeris files is a little strange. */
-static void put_in_buff(char* buff, const double val) {
-  int exponent;
-
-  snprintf(buff, 26, "%25.15E", val);
-  exponent = atoi(buff + 21) + 1;
-  assert(exponent > -90 && exponent < 90);
-  snprintf(buff + 20, 13, "D%+03d", exponent);
-  buff[1] = buff[2];
-  buff[4] = buff[3];
-  buff[2] = '0';
-  buff[3] = '.';
+/// JPL prints a signed fraction with a D exponent and three fields per line.
+bool write_field(double value, bool end_line) {
+  if (!std::isfinite(value))
+    return false;
+  char field[32]{};
+  // Format a single leading digit first to carry rounding into the exponent.
+  const int length = std::snprintf(field, sizeof(field), "%.15E", std::abs(value));
+  if (length < 0 || length >= static_cast<int>(sizeof(field)) || field[17] != 'E')
+    return false;
+  const int exponent = value == 0.0 ? 0 : std::atoi(field + 18) + 1;
+  return std::printf("   %c0.%c%.15sD%+03d%s", std::signbit(value) ? '-' : ' ', field[0], field + 2,
+                     exponent, end_line ? "\n" : "") >= 0;
 }
 
-static void error_exit(const int exit_code) {
-  printf("'eph2asc' requires as command line arguments the name of a\n");
-  printf("JPL DE binary ephemeris and a starting and ending year.  For\n");
-  printf("example:\n\neph2asc unix.405 1950 1975\n\n");
-  printf("would result in an ASCII ephemeris covering the years 1950 to 1975\n");
-  printf("being written to the standard output.\n");
-  exit(exit_code);
-}
+} // namespace
 
-/** Entry point for this CLI utility. */
-int main(const int argc, const char** argv) {
-  void* eph;
-  int rval = -1;
-
-  if (argc < 4) {
-    error_exit(-1);
+/// Read complete coefficient records that intersect the selected Julian years.
+int main(int argc, char **argv) {
+  double first{}, last{};
+  if (argc != 4 || !jpl::eph::cli::years(argv[2], argv[3], first, last)) {
+    std::fprintf(stderr, "usage: eph2asc <ephemeris> <start-year> <end-year>\n");
+    return 2;
   }
-  eph = jpl_init_ephemeris(argv[1], NULL, NULL);
-  if (!eph) {
-    printf("Ephemeris '%s' not opened; error %d\n", argv[1], jpl_init_error_code());
-    error_exit(-2);
-  } else {
-    const double ephem_step = jpl_get_double(eph, JPL_EPHEM_STEP);
-    const double start_jd = jpl_get_double(eph, JPL_EPHEM_START_JD);
-    const double J2000 = 2451545.0;
-    const int n_coeffs = (int)jpl_get_long(eph, JPL_EPHEM_KERNEL_NCOEFF);
-    const int n_to_write = ((n_coeffs + 2) / 3) * 3;
-    double jd = (atof(argv[2]) - 2000.) * 365.25 + J2000, vect[6];
-    const double jd_end = (atof(argv[3]) - 2000.) * 365.25 + J2000;
-    const double* coeffs = jpl_get_cache_ptr(eph);
-    int zval, i, rec_num = 1;
+  const auto model = jpl::eph::Ephemeris::open(argv[1]);
+  if (!model) {
+    std::fprintf(stderr, "%s\n", model.error().message.c_str());
+    return 1;
+  }
+  const auto &meta = (*model)->metadata();
+  first = std::max(first, meta.ephem_start);
+  last = std::min(last, meta.ephem_end);
+  if (first > last || first >= meta.ephem_end) {
+    std::fprintf(stderr, "Requested years are outside the ephemeris.\n");
+    return 1;
+  }
+  const auto begin = static_cast<std::uint32_t>((first - meta.ephem_start) / meta.ephem_step);
+  const auto count =
+      static_cast<std::uint32_t>((meta.ephem_end - meta.ephem_start) / meta.ephem_step);
+  const auto end =
+      std::min(count - 1, static_cast<std::uint32_t>((last - meta.ephem_start) / meta.ephem_step));
 
-    jd = floor((jd - start_jd) / ephem_step) * ephem_step + start_jd;
-    while (jd <= jd_end) {
-      zval = jpl_pleph(eph, jd + ephem_step / 2., 5, 6, vect, 0);
-      coeffs = jpl_get_cache_ptr(eph);
-      if (!zval && coeffs) {
-        printf("%6d%6d\n", rec_num, n_coeffs);
-        rec_num++;
-        for (i = 0; i < n_to_write; i++) {
-          char buff[40];
-
-          put_in_buff(buff, (i < n_coeffs) ? coeffs[i] : 0.);
-          printf("  %s%s", buff, (i % 3 == 2) ? "\n" : "");
-        }
-      }
-      jd += ephem_step;
+  jpl::eph::internal::BinaryReader reader((*model)->path().string());
+  std::vector<double> data(meta.ncoeff);
+  for (auto i = begin; i <= end; ++i) {
+    const auto loaded = jpl::eph::internal::ReadRecord(reader, meta, i, data);
+    if (!loaded) {
+      std::fprintf(stderr, "%s\n", loaded.error().message.c_str());
+      return 1;
     }
-    jpl_close_ephemeris(eph);
-    rval = 0;
+    const auto written = static_cast<std::size_t>(i - begin) + 1;
+    if (std::printf("%6zu%6zu\n", written, data.size()) < 0)
+      return 1;
+    for (std::size_t j = 0; j < (data.size() + 2) / 3 * 3; ++j) {
+      if (!write_field(j < data.size() ? data[j] : 0.0, j % 3 == 2)) {
+        std::fprintf(stderr, "Cannot encode or write coefficient %zu in record %zu.\n", j, written);
+        return 1;
+      }
+    }
   }
-  return (rval);
+  return std::fflush(stdout) == 0 ? 0 : 1;
 }
