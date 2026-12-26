@@ -12,7 +12,7 @@ option(JPL_EPH_INSTALL "Install the library, headers and CMake package" ${PROJEC
 option(JPL_EPH_BUILD_DOCS "Check and build the public Doxygen reference" OFF)
 option(JPL_EPH_BUILD_BENCHMARKS "Build the interpolation benchmark" OFF)
 option(JPL_EPH_REQUIRE_DATA "Require a DE ephemeris and matching testpo reference file" OFF)
-option(JPL_EPH_VERIFY_DE440 "Require the full DE440 reference files and every reference row" OFF)
+option(JPL_EPH_VERIFY_DE440 "Check the full DE440 data and match JPL Fortran results bit for bit" OFF)
 option(JPL_EPH_BUILD_CHECKS "Add clang-format and clang-tidy check targets" OFF)
 option(JPL_EPH_WERROR "Treat compiler warnings as errors" OFF)
 option(JPL_EPH_STRICT_FP "Disable fast math and floating-point contraction" ON)

@@ -151,6 +151,9 @@ void check_header(const fs::path &path, bool swap, bool capped) {
   check(omega && omega->angular_velocity_rad_per_day == Vector3{2, 0, -4} &&
             omega->angular_acceleration_rad_per_day2 == Vector3{1, 0, -0.5},
         "Incorrect mantle series");
+  const auto boundary = model->tt_minus_tdb({kStart + 32}, workspace);
+  check(boundary && boundary->seconds == -1.25 && boundary->seconds_per_day == 1.25 / 16,
+        "TT-TDB must use the next record at a shared boundary");
   const auto time = model->tt_minus_tdb({kStart + 64}, workspace);
   check(time && time->seconds == 1.25 && time->seconds_per_day == 1.25 / 16,
         "Incorrect TT-TDB series");
@@ -189,7 +192,8 @@ void check_overflow(const fs::path &path) {
   f.write(path);
   const auto model = Ephemeris::open(path).value();
   Workspace ws;
-  const TdbEpoch epoch{kStart + 32};
+  // Three quarters into the first record, T1 = 0.5 and the sum overflows.
+  const TdbEpoch epoch{kStart + 24};
   const auto solar = model->state_si(epoch, Body::Sun, Body::Earth, DerivativeOrder::position, ws);
   check(!solar && solar.error().code == ErrorCode::kCorruptFile, "Nonfinite solar state");
   check(!model->earth_ephemeris(epoch, DerivativeOrder::velocity, ws), "Nonfinite pair");

@@ -76,8 +76,9 @@ Result<RecordTime> locate(TdbEpoch epoch, const Metadata &m) {
 
   auto index = static_cast<std::uint32_t>((jd - m.ephem_start) / m.ephem_step);
   double elapsed = jd - (m.ephem_start + index * m.ephem_step);
-  // JPL's endpoint convention evaluates an exact boundary in the preceding record.
-  if (elapsed + residual <= 0 && index > 0) {
+  // JPL STATE starts a new record at each shared boundary. Step back only
+  // for the final endpoint or a split date that rounded up to the boundary.
+  if (index > 0 && (elapsed + residual < 0 || jd == m.ephem_end)) {
     --index;
     elapsed += m.ephem_step;
   }

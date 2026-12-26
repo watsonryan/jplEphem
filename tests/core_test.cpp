@@ -72,7 +72,18 @@ int main() {
   write_kernel(other, 1);
   check(sun(*Ephemeris::open(other).value(), mid)->position_au[0] == 1, "Same path, new model");
   check(sun(*model, start)->position_au[0] == 1, "First record start");
-  check(sun(*model, start + 32)->position_au[0] == 1, "Interior boundary");
+  // Distinct solar constants on either side make the record choice observable.
+  constexpr double edge = start + 32;
+  constexpr double tick = 1e-6 / 86400;
+  const auto solar_x = [&](TdbEpoch t) {
+    return model->state_au(t, Sun, SolarSystemBarycenter, velocity, ws).value().position_au[0];
+  };
+  check(solar_x({edge, -tick}) == 1, "Microsecond before an interior boundary");
+  check(solar_x({edge}) == 2, "Exact boundary must start the following record");
+  check(solar_x({start + 64, -32}) == 2, "Equivalent split date at an interior boundary");
+  check(solar_x({edge, tick}) == 2, "Microsecond after an interior boundary");
+  check(solar_x({edge, -tick}) == 1, "Earlier record after a backward seek");
+  check(solar_x({start + 64, -tick}) == 2, "Microsecond before the final endpoint");
   check(sun(*model, start + 64)->position_au[0] == 2, "Final endpoint");
   const auto broken = Ephemeris::open(bad).value();
   for (int i = 0; i < 2; ++i) {
@@ -81,16 +92,12 @@ int main() {
   }
   check(sun(*broken, mid)->position_au[0] == 1, "Recovery after failure");
 
-  constexpr double tick = 1e-6 / 86400;
   for (const auto sign : {-1., 1.}) {
     const auto pair = model->earth_ephemeris({mid, sign * tick}, velocity, ws).value();
     check(near(pair.sun.position_m[1], sign * 0.001, 1e-12), "Microsecond offset");
   }
   check(!model->earth_ephemeris({start, -tick}, velocity, ws), "Before lower limit");
   check(!model->earth_ephemeris({start + 64, tick}, velocity, ws), "Past upper limit");
-  check(model->state_au({start + 32, tick}, Sun, SolarSystemBarycenter, velocity, ws)
-                ->position_au[0] == 2,
-        "Beyond boundary");
   const auto earth = model->state_si({mid}, Earth, SolarSystemBarycenter, velocity, ws).value();
   check(near(earth.position_m[0], 8199000), "Earth from EMB");
   const auto pair = model->earth_ephemeris({mid}, velocity, ws).value();

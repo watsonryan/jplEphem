@@ -39,6 +39,20 @@ int main() {
       !model->earth_ephemeris_batch({}, velocity, {}, batch))
     return 1;
 
+  // A truncated kernel still covers the last instant before the second record.
+  const auto partial = tmp.dir / "partial.de";
+  test::write_kernel(partial, 1., 1);
+  const auto truncated = Ephemeris::open(partial).value();
+  const std::array<TdbEpoch, 3> boundary{{{start + 32, -1.e-12}, {start + 32}, {start}}};
+  std::array<EarthEphemeris, 3> samples{};
+  const auto failed = truncated->earth_ephemeris_batch(boundary, velocity, samples, batch);
+  if (failed || failed.error().completed != 1 || failed.error().status.code != ErrorCode::kIo ||
+      samples[0].moon.position_m[0] == 0 || samples[1].moon.position_m[0] != 0 ||
+      samples[2].moon.position_m[0] != 0) {
+    std::cerr << "Truncated file must fail at the first epoch of the missing record\n";
+    return 1;
+  }
+
   // Reject a short output before the first write, even when some samples fit.
   const auto prior = output;
   const auto short_result =

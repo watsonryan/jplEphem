@@ -22,9 +22,9 @@ ctest --preset reference
 ctest --preset reference -L reference -V
 ```
 
-The strict DE440 check verifies both SHA-256 digests and requires all
-13,201 rows. For other releases, configure a separate build without
-`JPL_EPH_VERIFY_DE440`. The general check validates the rows supplied.
+The strict DE440 check verifies both input files, requires all 13,201 rows,
+and compares the results with JPL's Fortran reader. For other releases,
+omit `JPL_EPH_VERIFY_DE440` in a separate build to check the supplied rows.
 
 The [reference driver](../tests/integration_real_data_test.cpp) reads every
 row after `EOT`. It checks the release number, target, center, component,
@@ -54,6 +54,33 @@ error.
 |---|---|
 | `linux_p1550p2650.440` | `29915576d0a6555766b99485ac3056ee415e86df4fce282611c31afb329ad062` |
 | `testpo.440` | `45084a7f406b8e41032e7d99dd8042d4df97a9f752a68c06d1a27af16693429f` |
+
+### DE440 record boundaries
+
+Adjacent Chebyshev polynomials can differ slightly at a shared endpoint.
+At JD 2592528.5 TDB, for example, they differ by 1.59 mm in the x coordinate
+of Pluto relative to Mercury. JPL's `STATE` routine selects the record that
+starts at that instant. Only the final record includes its right endpoint.
+
+With `JPL_EPH_VERIFY_DE440=ON`, the suite also checks two SHA-256 digests
+against binary64 results from [JPL's Fortran reader](https://ssd.jpl.nasa.gov/ftp/eph/planets/fortran/testeph.f).
+The digests cover the native values directly, independent of the decimal
+values in `testpo.440`. Leave `JPL_EPH_STRICT_FP` enabled (the default).
+
+| Routine | Values checked bit for bit |
+|---|---|
+| `PLEPH` | The component requested by each of the 13,201 testpo rows, in file order. |
+| `DPLEPH` | Geocentric Sun then Moon, position then velocity in x, y, z order, at all 12,557 record edges including both coverage endpoints. |
+
+To reproduce the digests in [verify_de440.cmake](../cmake/verify_de440.cmake),
+run the [reference script](../tests/reference/de440.py) with Python 3 and
+gfortran. The script verifies the three inputs and builds the reader in a
+temporary directory. Each value contributes 16 lowercase hexadecimal digits
+and a newline. The C++ tests need neither Python nor Fortran for this check.
+
+```sh
+python3 tests/reference/de440.py /path/to/testeph.f "$JPL_EPH_TEST_EPH" "$JPL_EPH_TESTPO"
+```
 
 ## Other presets
 

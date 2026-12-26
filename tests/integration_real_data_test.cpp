@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -17,6 +19,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace {
 // Retain the original testpo bounds in the native units of each series.
@@ -109,6 +112,31 @@ double check_acceleration(const Ephemeris &model, Workspace &ws) {
   return worst;
 }
 
+// Match the canonical binary64 stream from tests/reference/de440.py on both byte orders.
+void write_value(std::ostream &out, double value) {
+  out << std::hex << std::setfill('0') << std::setw(16) << std::bit_cast<std::uint64_t>(value)
+      << '\n';
+}
+
+void write_boundaries(const Ephemeris &model, Workspace &ws, const char *file) {
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open(file, std::ios::binary);
+  const auto &m = model.metadata();
+  const auto records = static_cast<std::uint32_t>((m.ephem_end - m.ephem_start) / m.ephem_step);
+  for (std::uint32_t i = 0; i <= records; ++i) {
+    const TdbEpoch t{m.ephem_start + i * m.ephem_step};
+    for (const auto body : {Body::Sun, Body::Moon}) {
+      const auto state = checked(model.state_au(t, body, Body::Earth, velocity, ws));
+      for (const double value : state.position_au)
+        write_value(out, value);
+      for (const double value : state.velocity_au_per_day)
+        write_value(out, value);
+    }
+  }
+  out.close();
+}
+
 bool midpoint(const Ephemeris &model, Workspace &ws) {
   const auto &meta = model.metadata();
   const TdbEpoch t{std::midpoint(meta.ephem_start, meta.ephem_end)};
@@ -125,11 +153,15 @@ bool midpoint(const Ephemeris &model, Workspace &ws) {
 }
 } // namespace
 
-int main() try {
+int main(int argc, char **argv) try {
   const auto *file = std::getenv("JPL_EPH_TEST_EPH");
   const auto *testpo = std::getenv("JPL_EPH_TESTPO");
   if (!file || !testpo) {
     std::cerr << "Supply JPL_EPH_TEST_EPH and JPL_EPH_TESTPO\n";
+    return 1;
+  }
+  if (argc != 1 && (argc != 4 || std::string_view(argv[1]) != "--de440")) {
+    std::cerr << "Expected no arguments or --de440 ROWS_FILE BOUNDARIES_FILE\n";
     return 1;
   }
   const auto model = checked(Ephemeris::open(file));
@@ -151,6 +183,11 @@ int main() try {
     return 1;
   }
 
+  std::ofstream rows;
+  if (argc == 4) {
+    rows.exceptions(std::ios::failbit | std::ios::badbit);
+    rows.open(argv[2], std::ios::binary);
+  }
   double worst = 0;
   while (std::getline(input, line)) {
     ++row;
@@ -195,12 +232,18 @@ int main() try {
                 << delta << ", tolerance " << bound << '\n';
       return 1;
     }
+    if (rows.is_open())
+      write_value(rows, result);
     worst = std::max(worst, delta / bound);
     ++count;
   }
   if (!input.eof() || !count) {
     std::cerr << "Incomplete or empty testpo input\n";
     return 1;
+  }
+  if (rows.is_open()) {
+    rows.close();
+    write_boundaries(*model, workspace, argv[3]);
   }
   std::cout << count << " reference rows passed. Largest error / tolerance = " << worst << '\n';
   if (model->metadata().ephemeris_version == 440) {

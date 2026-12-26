@@ -2,6 +2,8 @@
 
 ## 0.3.0 (unreleased)
 
+- Match JPL's record selection at shared boundaries and check DE440 results
+  [bit for bit against the Fortran reader](docs/VALIDATION.md#de440-record-boundaries).
 - Return the completed sample count and the original error from batch queries.
   [Rebuild callers](docs/API.md#upgrading-from-02) for the new return type.
 - Replace the raw coefficient table with named series descriptors.

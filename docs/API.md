@@ -91,8 +91,10 @@ A failed read invalidates the cache, so a retry must read the file again.
 
 The reader accepts either byte order and packed records of up to 5,000
 doubles with up to 32 terms per component. It checks the record dates and
-coefficients on first access. Both coverage endpoints are valid. At a shared
-record boundary, interpolation uses the preceding record.
+coefficients on first access. At a shared boundary, the reader uses the record
+that starts there. The last record includes the final endpoint. A two-part
+date just before a boundary stays in the earlier record even if the sum
+rounds to the boundary.
 
 The kernel stores the Earth-Moon barycenter and the Moon relative to Earth.
 For a barycentric Earth state, the library subtracts the geocentric Moon
